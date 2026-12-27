@@ -11,6 +11,7 @@ data class MediaItem(
     val video: Boolean,
     val durationMs: Long,
     val album: String,
+    val albumId: Long = 0L,
     val dateTakenMillis: Long = 0L,
     val widthPx: Int = 0,
     val heightPx: Int = 0,

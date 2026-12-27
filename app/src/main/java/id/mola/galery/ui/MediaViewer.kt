@@ -160,6 +160,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import id.mola.galery.data.deleteMediaDirectly
+import id.mola.galery.data.lockedAlbumItems
 import id.mola.galery.data.canManageMedia
 import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
@@ -273,6 +274,18 @@ fun MediaViewer(
         onRecentMediaChanged()
     }
     var pagerLocked by remember(currentItem.uri) { mutableStateOf(false) }
+    var panoramaMetadata by remember(currentItem.uri) {
+        mutableStateOf<PanoramaMetadata?>(null)
+    }
+    var panoramaFlatOverride by remember(currentItem.uri) { mutableStateOf(false) }
+    var panoramaHintVisible by remember(currentItem.uri) { mutableStateOf(true) }
+    LaunchedEffect(currentItem.uri, currentItem.video) {
+        panoramaMetadata = if (currentItem.video) {
+            null
+        } else {
+            loadPanoramaMetadata(context, currentItem)
+        }
+    }
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
     var currentVideoHdr by remember(currentItem.uri) { mutableStateOf(false) }
@@ -380,6 +393,18 @@ fun MediaViewer(
         }
     }
     var editState by remember(currentItem.uri) { mutableStateOf(EditState()) }
+    val panoramaActive = panoramaMetadata != null && !panoramaFlatOverride &&
+        !infoOpen && !editorOpen && editState == EditState()
+    LaunchedEffect(panoramaActive, currentItem.uri) {
+        if (panoramaActive) {
+            currentHasGainmap = false
+            currentWideGamut = false
+            slideshowPlaying = false
+            panoramaHintVisible = true
+            delay(3000)
+            panoramaHintVisible = false
+        }
+    }
     var videoView by remember { mutableStateOf<VideoController?>(null) }
     var chromeVisible by remember { mutableStateOf(false) }
     var videoChromeHidden by remember(currentItem.uri) { mutableStateOf(false) }
@@ -452,7 +477,7 @@ fun MediaViewer(
         (configuration.screenWidthDp - 112f) / configuration.screenWidthDp,
         (configuration.screenHeightDp - 526f) / (configuration.screenHeightDp - 196f)
     ).coerceIn(0.3f, 1f)
-    BackHandler(enabled = locationPickerOpen || pendingConfirm != null || ratingPopupOpen || personNameOpen || extractedText != null || extractingText || checkingQrCode || holdChecking || qrCodeResults != null || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen) {
+    BackHandler(enabled = locationPickerOpen || pendingConfirm != null || ratingPopupOpen || personNameOpen || extractedText != null || extractingText || checkingQrCode || holdChecking || qrCodeResults != null || ellipsisMenuOpen || adjustOpen || infoOpen || slideshowPlaying || editorOpen || panoramaActive) {
         when {
             locationPickerOpen -> locationPickerOpen = false
             pendingConfirm != null -> pendingConfirm = null
@@ -474,6 +499,7 @@ fun MediaViewer(
             adjustOpen -> adjustOpen = false
             infoOpen -> infoOpen = false
             slideshowPlaying -> slideshowPlaying = false
+            panoramaActive -> panoramaFlatOverride = true
         }
     }
     LaunchedEffect(videoView, currentItem.uri) {
@@ -858,7 +884,19 @@ fun MediaViewer(
             deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
         }
     }
+    fun showLockedAlbumMessage(item: MediaItem) {
+        pendingConfirm = GlassConfirm(
+            title = "Locked Album",
+            message = "This item is in the locked album \"${item.album}\" and cannot be changed. Unlock the album first.",
+            confirmLabel = "OK",
+            destructive = false
+        ) {}
+    }
     fun deleteWithCode(item: MediaItem, permanent: Boolean) {
+        if (lockedAlbumItems(context, listOf(item)).isNotEmpty()) {
+            showLockedAlbumMessage(item)
+            return
+        }
         val needsCode = (!permanent && MolaCode.encryptionEnabled(context)) ||
             (permanent && item.vaultId != null)
         if (needsCode && !MolaCodeSession.unlocked) {
@@ -875,6 +913,10 @@ fun MediaViewer(
         }
     }
     fun restoreWithCode(item: MediaItem) {
+        if (lockedAlbumItems(context, listOf(item)).isNotEmpty()) {
+            showLockedAlbumMessage(item)
+            return
+        }
         if (item.vaultId != null && !MolaCodeSession.unlocked) {
             codePrompt = { restoreWithCode(item) }
             return
@@ -917,7 +959,7 @@ fun MediaViewer(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            userScrollEnabled = !pagerLocked,
+            userScrollEnabled = !pagerLocked && !panoramaActive,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
@@ -975,6 +1017,19 @@ fun MediaViewer(
                 }
             }
         }
+        }
+
+        val activePanoramaMetadata = panoramaMetadata
+        if (panoramaActive && activePanoramaMetadata != null) {
+            PanoramaViewer(
+                item = currentItem,
+                metadata = activePanoramaMetadata,
+                active = true,
+                onTap = {
+                    if (zoomToFill) chromeVisible = !chromeVisible
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
@@ -1884,6 +1939,74 @@ fun MediaViewer(
                 }
             }
           }
+
+            if (panoramaMetadata != null && !infoOpen && !editorOpen &&
+                editState == EditState()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 132.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (panoramaActive && panoramaHintVisible) {
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
+                                .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                "Drag or move your phone",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .liquidGlass(RoundedCornerShape(50), pressEffect = true)
+                            .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
+                            .padding(3.dp)
+                    ) {
+                        listOf("Flat", "360").forEach { label ->
+                            val selected = if (label == "Flat") {
+                                panoramaFlatOverride
+                            } else {
+                                panoramaActive
+                            }
+                            Box(
+                                modifier = Modifier.height(30.dp)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        panoramaFlatOverride = label == "Flat"
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (selected) Color.Black else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (ellipsisMenuOpen) {
                 Box(
                     modifier = Modifier
@@ -1958,8 +2081,16 @@ fun MediaViewer(
                                                 }
                                             }
                                             else -> {
-                                                onToggleHidden(currentItem)
-                                                onBack()
+                                                if (lockedAlbumItems(
+                                                        context,
+                                                        listOf(currentItem)
+                                                    ).isNotEmpty()
+                                                ) {
+                                                    showLockedAlbumMessage(currentItem)
+                                                } else {
+                                                    onToggleHidden(currentItem)
+                                                    onBack()
+                                                }
                                             }
                                         }
                                     }

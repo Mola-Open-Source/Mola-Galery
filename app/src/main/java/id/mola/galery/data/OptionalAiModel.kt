@@ -650,6 +650,24 @@ object FeatureModel : OptionalModelPack(
     )
 )
 
+private val smoothMotionFile = ModelFile(
+    "smooth_motion.onnx", 22677513L,
+    "https://huggingface.co/t9749/rife-4.25-lite-onnx/resolve/main/" +
+        "rife_v425lite.onnx"
+)
+
+object SmoothMotionModel : OptionalModelPack(
+    packKey = "smooth-motion",
+    dirName = "smooth-motion",
+    baseUrl = "",
+    displayName = "Mola Smooth Motion Feature",
+    notificationId = MolaNotifications.SMOOTH_MOTION_DOWNLOAD_ID,
+    showCompute = false,
+    tiers = mapOf(
+        ModelTier.LIGHT to listOf(smoothMotionFile)
+    )
+)
+
 object StabilizerModel : OptionalModelPack(
     packKey = "stabilizer",
     dirName = "stabilizer",
@@ -927,6 +945,7 @@ class ModelDownloadWorker(
             IndexingModel.packKey -> IndexingModel
             FeatureModel.packKey -> FeatureModel
             StabilizerModel.packKey -> StabilizerModel
+            SmoothMotionModel.packKey -> SmoothMotionModel
             AiEraserModel.packKey -> AiEraserModel
             else -> null
         }
@@ -939,7 +958,11 @@ class ModelDownloadWorker(
         val notification = MolaNotifications.buildProgress(
             applicationContext,
             modelPack.notificationId,
-            "Downloading ${modelPack.displayName} ${tier.label}",
+            if (modelPack.tiers.size > 1) {
+                "Downloading ${modelPack.displayName} ${tier.label}"
+            } else {
+                "Downloading ${modelPack.displayName}"
+            },
             "",
             modelPack.currentPercent(applicationContext, tier)
         )
@@ -973,7 +996,11 @@ class ModelDownloadWorker(
                     MolaNotifications.notifyProgress(
                         applicationContext,
                         modelPack.notificationId,
-                        "Downloading ${modelPack.displayName} ${modelTier.label}",
+                        if (modelPack.tiers.size > 1) {
+                            "Downloading ${modelPack.displayName} ${modelTier.label}"
+                        } else {
+                            "Downloading ${modelPack.displayName}"
+                        },
                         "",
                         percent
                     )
@@ -985,7 +1012,11 @@ class ModelDownloadWorker(
             MolaNotifications.showCompletion(
                 applicationContext,
                 modelPack.notificationId,
-                "${modelPack.displayName} ${modelTier.label} downloaded",
+                if (modelPack.tiers.size > 1) {
+                    "${modelPack.displayName} ${modelTier.label} downloaded"
+                } else {
+                    "${modelPack.displayName} downloaded"
+                },
                 "The model is ready to use on this device"
             )
             return Result.success()
@@ -998,7 +1029,11 @@ class ModelDownloadWorker(
             MolaNotifications.showCompletion(
                 applicationContext,
                 modelPack.notificationId,
-                "${modelPack.displayName} ${modelTier.label} download paused",
+                if (modelPack.tiers.size > 1) {
+                    "${modelPack.displayName} ${modelTier.label} download paused"
+                } else {
+                    "${modelPack.displayName} download paused"
+                },
                 "Tap Download in Mola to resume where it stopped"
             )
             return Result.failure()

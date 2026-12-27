@@ -35,7 +35,7 @@ You do not need an account. Your photos and videos are not uploaded to the inter
 - **Collections** groups your media for you:
   - **Memories** brings back photos from this date in past years and old favorites.
   - **Pinned** keeps Favorites, Rated (items with a star rating), Recently Saved, and Map at the top. You can choose what is pinned with Edit Pinned.
-  - **Albums** shows the albums and folders already on your phone. You can also create a new album and choose which photos go in it. Hold an album and choose **Reindex This Album** to recognize only that album again; results for other albums stay as they are. This option appears only after items in the album have been indexed and while the indexing model is downloaded.
+  - **Albums** shows the albums and folders already on your phone. You can also create a new album and choose which photos go in it. Hold an album and choose **Lock Album** to protect its files from being deleted, hidden, restored, or otherwise changed in Mola until you unlock it. Locked albums show a lock icon. Hold an album and choose **Reindex This Album** to recognize only that album again; results for other albums stay as they are. This option appears only after items in the album have been indexed and while the indexing model is downloaded.
   - **People & Pets** groups photos of real people and real animals, such as cats, dogs, and birds. Drawings, characters, toys, statues, and app screenshots are kept out. You can name a person from a photo, find that name in Search, remove photos from a group without deleting the files, and hold a photo to add it to People or Pets yourself or move it to another person. You can also select many photos at once, then use the three-dot menu to add them to People or Pets or move them to a person together.
   - **Featured Photos** shows your best-looking photos first.
   - **Shared Albums** lets you pick photos and share them.
@@ -65,6 +65,7 @@ Search understands more than file names. Try an album name, a place, a date such
 - **Extract Text** reads the words in a photo on your phone and copies them, ready to paste into another app.
 - Press and hold a photo in the viewer, or choose **Check QR Code** in the viewer menu, to check the photo you are viewing for a QR code and see what kind it is. For payment codes such as QRIS it shows the country, merchant name, and the amount when one is set, and Open sends the payment QR to an app you choose. When no amount is set, the currency is filled in automatically from the country in the code, you type an amount, see the new payment QR, then Open sends it with that amount. Links open in the browser, Wi-Fi, phone, email, SMS, location, and contact codes open the matching app, and plain text can be copied. It checks only that photo when you tap it.
 - HDR photos are shown with their full brightness and color when your phone and the photo support it. Normal photos keep their normal brightness.
+- Panorama photos wider than 100 degrees open in 360 view automatically. Drag or move your phone to look around, pinch to zoom, and tap **Flat** to return to the normal photo view. Tap **360** to go back.
 - Videos play full screen with play and pause, a seek bar, mute, and looping. HDR videos are shown as HDR when your phone supports them, and smooth high-frame-rate videos stay smooth.
 - **Save Frame as Photo** in the video menu (or when you press and hold a video) opens a page where you can play or pause the video and drag the timeline to find the exact moment you want. Tap **Mark Frame** to mark one or more moments; marked frames appear as thumbnails with their times, can be removed one by one, and show as dots on the timeline. Tap Save to save every marked frame as its own photo in the Mola Galery album, or just the current frame when nothing is marked. Saved frames use the video's full size where possible.
 
@@ -86,7 +87,7 @@ Video editing has five tabs:
 - **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time.
 - **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live on the video.
 - **Crop** — pick a shape such as 1:1, 4:3, or 16:9, straighten, fix perspective, flip, or rotate.
-- **AI** — Stabilize, explained below. It works together with trim, adjust, filters, and crop.
+- **AI** — Stabilize and Smooth Motion, explained below. They work together with trim, adjust, filters, and crop.
 
 The video preview has a player bar with play/pause, a seek bar you can drag, the time, and a speaker button to mute or unmute. Tap Done to export the edited video as a new copy with its sound.
 
@@ -95,6 +96,7 @@ Optional AI help runs on your phone:
 - **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
 - **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly.
+- **Smooth Motion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
 
 AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings, or turn on a Mola Lighter switch there to use built-in processing without downloading that feature model.
 
@@ -159,6 +161,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
   - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded, unless Mola Lighter Index is on. Each recognition step is remembered separately, so if one step is improved in an update, only that step runs again instead of recognizing your whole library from the start.
   - **Mola Enhance Feature** — Light (about 1 MB), Balanced (about 2 MB), or Smart (about 4 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
+  - **Mola Smooth Motion Feature** (about 23 MB) — repairs choppy videos and exports them at a steady 60 frames per second.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
 - **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so hidden or deleted files are locked with your code and this phone. Turning it on also encrypts files that are already in Hidden and Recently Deleted. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
@@ -223,6 +226,7 @@ Very fast scrolling on a weaker phone can make some thumbnails appear a moment l
 ## Credits
 
 - Liquid glass: [Kyant0](https://github.com/Kyant0/AndroidLiquidGlass) (Apache-2.0)
+- Smooth Motion: [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) (MIT)
 
 ---
 

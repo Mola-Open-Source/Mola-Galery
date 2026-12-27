@@ -167,6 +167,7 @@ import java.io.File
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.StabilizerModel
+import id.mola.galery.data.SmoothMotionModel
 import id.mola.galery.data.IndexingModel
 import id.mola.galery.data.isMolaLighterEnhanceEnabled
 import id.mola.galery.data.isMolaLighterEraserEnabled
@@ -186,7 +187,11 @@ import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
 import id.mola.galery.data.ThumbnailWorker
 import id.mola.galery.data.ViewerCacheWorker
+import id.mola.galery.data.isAlbumKeyLocked
+import id.mola.galery.data.loadLockedAlbums
 import id.mola.galery.data.loadMediaRatings
+import id.mola.galery.data.lockedAlbumItems
+import id.mola.galery.data.setAlbumLocked
 import id.mola.galery.data.saveMediaRatings
 import id.mola.galery.data.MediaInfoMetadata
 import id.mola.galery.data.loadMediaInfoMetadata
@@ -458,7 +463,9 @@ fun MolaScreen() {
     var albumMenuName by remember { mutableStateOf<String?>(null) }
     var albumMenuCover by remember { mutableStateOf<MediaItem?>(null) }
     var albumMenuCount by remember { mutableIntStateOf(0) }
+    var albumMenuId by remember { mutableStateOf(0L) }
     var albumMenuCanReindex by remember { mutableStateOf(false) }
+    var lockedAlbums by remember { mutableStateOf(loadLockedAlbums(context)) }
     var contextWallpaperOpen by remember { mutableStateOf(false) }
     var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
     var contextPeopleOpen by remember { mutableStateOf(false) }
@@ -952,7 +959,25 @@ fun MolaScreen() {
     fun requireMolaCodeFresh(title: String, action: () -> Unit) {
         codePrompt = title to action
     }
+    fun showLockedAlbumMessage(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        val albumNames = items.map { it.album }.distinct().joinToString(", ")
+        pendingConfirm = GlassConfirm(
+            title = "Locked Album",
+            message = if (items.size == 1) {
+                "This item is in the locked album \"$albumNames\" and cannot be changed. Unlock the album first."
+            } else {
+                "${items.size} items are in locked albums ($albumNames) and cannot be changed. Unlock the album first."
+            },
+            confirmLabel = "OK",
+            destructive = false
+        ) {}
+    }
     fun toggleHide(item: MediaItem) {
+        if (lockedAlbumItems(context, listOf(item)).isNotEmpty()) {
+            showLockedAlbumMessage(listOf(item))
+            return
+        }
         val currentlyHidden = item.vaultId != null || item.uri in hiddenUris || isMolaHideName(item.name)
         if (!currentlyHidden && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
             requireMolaCode(
@@ -1002,10 +1027,16 @@ fun MolaScreen() {
         }
     }
     fun deleteItemsWithCode(
-        items: List<MediaItem>,
+        requestedItems: List<MediaItem>,
         permanent: Boolean,
         onDone: () -> Unit
     ) {
+        val lockedItems = lockedAlbumItems(context, requestedItems)
+        val items = requestedItems.filterNot { it in lockedItems }
+        if (lockedItems.isNotEmpty()) {
+            showLockedAlbumMessage(lockedItems)
+            if (items.isEmpty()) return
+        }
         if (!permanent && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
             requireMolaCode(
                 "Mola Code",
@@ -1033,7 +1064,13 @@ fun MolaScreen() {
             }
         }
     }
-    fun restoreItemsWithCode(items: List<MediaItem>, onDone: () -> Unit) {
+    fun restoreItemsWithCode(requestedItems: List<MediaItem>, onDone: () -> Unit) {
+        val lockedItems = lockedAlbumItems(context, requestedItems)
+        val items = requestedItems.filterNot { it in lockedItems }
+        if (lockedItems.isNotEmpty()) {
+            showLockedAlbumMessage(lockedItems)
+            if (items.isEmpty()) return
+        }
         if (items.any { it.vaultId != null } && !MolaCodeSession.unlocked) {
             requireMolaCode(
                 "Mola Code",
@@ -2253,6 +2290,7 @@ fun MolaScreen() {
                                 CollectionsScreen(
                                         listState = collectionsListState,
                                         allItems = baseItems,
+                                        lockedAlbums = lockedAlbums,
                                         favorites = favorites,
                                         mediaRatings = mediaRatings,
                                         recentlySharedUris = recentlySharedUris,
@@ -2337,6 +2375,7 @@ fun MolaScreen() {
                                             albumMenuName = name
                                             albumMenuCover = cover
                                             albumMenuCount = count
+                                            albumMenuId = cover?.albumId ?: 0L
                                         },
                                         onMediaTypeClick = {
                                             mediaTypeFilter = it
@@ -3342,18 +3381,36 @@ fun MolaScreen() {
                                 )
                             }
                         }
-                        if (albumMenuCanReindex && albumMenuCount > 0) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Column(
-                                modifier = Modifier
-                                    .width(270.dp)
-                                    .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
-                                    .border(
-                                        0.5.dp,
-                                        AppTheme.overlay.copy(alpha = 0.22f),
-                                        RoundedCornerShape(16.dp)
-                                    )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Column(
+                            modifier = Modifier
+                                .width(270.dp)
+                                .liquidGlass(RoundedCornerShape(16.dp), useLens = false)
+                                .border(
+                                    0.5.dp,
+                                    AppTheme.overlay.copy(alpha = 0.22f),
+                                    RoundedCornerShape(16.dp)
+                                )
+                        ) {
+                            val albumLocked = isAlbumKeyLocked(
+                                lockedAlbums,
+                                albumMenu,
+                                albumMenuId
+                            )
+                            ContextMenuRow(
+                                if (albumLocked) "Unlock Album" else "Lock Album",
+                                false,
+                                { LockIcon(AppTheme.text, Modifier.size(20.dp)) }
                             ) {
+                                lockedAlbums = setAlbumLocked(
+                                    context,
+                                    albumMenu,
+                                    albumMenuId,
+                                    !albumLocked
+                                )
+                                albumMenuName = null
+                            }
+                            if (albumMenuCanReindex && albumMenuCount > 0) {
                                 ContextMenuRow(
                                     "Reindex This Album",
                                     false,
@@ -4697,6 +4754,7 @@ private data class CollectionPageEntry(
     val coverItem: MediaItem? = null,
     val coverUri: Uri? = null,
     val heart: Boolean = false,
+    val locked: Boolean = false,
     val icon: String? = null,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null
@@ -4769,6 +4827,11 @@ private fun CollectionPageCard(entry: CollectionPageEntry, modifier: Modifier, h
         if (entry.heart) {
             Box(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)) {
                 HeartIcon(if (hasCover) Color.White else AppTheme.text, Modifier.size(17.dp), filled = true)
+            }
+        }
+        if (entry.locked) {
+            Box(modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)) {
+                LockIcon(if (hasCover) Color.White else AppTheme.text, Modifier.size(17.dp))
             }
         }
         if (entry.title.isNotBlank()) {
@@ -5191,6 +5254,7 @@ fun IndexingCard(percent: Float) {
 fun CollectionsScreen(
     listState: LazyListState,
     allItems: List<MediaItem>,
+    lockedAlbums: Set<String> = emptySet(),
     favorites: Set<Uri>,
     mediaRatings: Map<String, Int> = emptyMap(),
     recentlySharedUris: List<String> = emptyList(),
@@ -5421,18 +5485,36 @@ fun CollectionsScreen(
                 }
                 "album" -> {
                     val albumEntries = albumList.map { (albumName, albumItems) ->
+                        val albumLocked = albumItems.any { item ->
+                            isAlbumKeyLocked(lockedAlbums, albumName, item.albumId)
+                        }
                         CollectionPageEntry(
                             title = albumName,
-                            subtitle = countLabel(albumItems.size),
+                            subtitle = if (albumLocked) {
+                                "Locked · " + countLabel(albumItems.size)
+                            } else {
+                                countLabel(albumItems.size)
+                            },
                             coverItem = albumItems.firstOrNull(),
+                            locked = albumLocked,
                             icon = "collections",
                             onClick = { onAlbumClick(albumName) },
                             onLongClick = { onAlbumLongClick(albumName, albumItems.firstOrNull(), albumItems.size) }
                         )
                     } + createdAlbums.filter { created -> albumList.none { it.key == created } }.sorted().map { albumName ->
+                        val albumLocked = isAlbumKeyLocked(
+                            lockedAlbums,
+                            albumName,
+                            0L
+                        )
                         CollectionPageEntry(
                             title = albumName,
-                            subtitle = countLabel(0),
+                            subtitle = if (albumLocked) {
+                                "Locked · " + countLabel(0)
+                            } else {
+                                countLabel(0)
+                            },
+                            locked = albumLocked,
                             icon = "collections",
                             onClick = { onAlbumClick(albumName) },
                             onLongClick = { onAlbumLongClick(albumName, null, 0) }
@@ -5781,6 +5863,22 @@ fun CollectionsScreen(
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
                                             )
+                                            if (albumItems.any { item ->
+                                                    isAlbumKeyLocked(
+                                                        lockedAlbums,
+                                                        albumName,
+                                                        item.albumId
+                                                    )
+                                                }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(10.dp)
+                                                ) {
+                                                    LockIcon(Color.White, Modifier.size(17.dp))
+                                                }
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomStart)
@@ -7029,6 +7127,12 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                     OptionalModelRow(
                         pack = StabilizerModel,
                         name = "Mola Stabilizer Feature",
+                        onConfirm = { resetConfirm = it }
+                    )
+                    Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
+                    OptionalModelRow(
+                        pack = SmoothMotionModel,
+                        name = "Mola Smooth Motion Feature",
                         onConfirm = { resetConfirm = it }
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))

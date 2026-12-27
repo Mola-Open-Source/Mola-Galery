@@ -74,11 +74,15 @@ data class VideoEditOptions(
     val bokeh: Float = 0f,
     val stabilize: Boolean = false,
     val stabilizeStrength: Float = 60f,
-    val stabilizeQuality: Float = 50f
+    val stabilizeQuality: Float = 50f,
+    val smoothMotion: Boolean = false,
+    val smoothMotionResolution: SmoothMotionResolution = SmoothMotionResolution.BALANCED
 )
 
 object VideoStabilize {
     private const val MAX_FRAMES = 3600
+    private const val MAX_SMOOTH_MOTION_DURATION_MS = 180_000L
+    private const val MAX_SMOOTH_MOTION_OUTPUT_FRAMES = 10_800
     private const val ZOOM = 1.09f
     private const val ANALYSIS_CACHE_VERSION = 1
     private const val ANALYSIS_MEMORY_CACHE_LIMIT = 4
@@ -90,6 +94,11 @@ object VideoStabilize {
         val width: Int,
         val height: Int,
         val fps: Float
+    )
+
+    private data class SourceFrameTime(
+        val index: Int,
+        val relativeUs: Long
     )
 
     private data class TrimPlan(
@@ -354,6 +363,11 @@ object VideoStabilize {
         options: VideoEditOptions,
         onProgress: (Float) -> Unit
     ): File {
+        if (options.smoothMotion && !SmoothMotionModel.isDownloaded(context)) {
+            throw IllegalStateException(
+                "Mola Smooth Motion Feature model not downloaded yet."
+            )
+        }
         if (options.stabilize && !StabilizerModel.isDownloaded(context) &&
             !isMolaLighterStabilizerEnabled(context)
         ) {
@@ -366,9 +380,37 @@ object VideoStabilize {
             retriever.setDataSource(context, uri)
             val meta = readMeta(context, uri, retriever)
             val plan = trimPlan(meta, options)
+            if (options.smoothMotion &&
+                plan.trimEndMs - plan.trimStartMs > MAX_SMOOTH_MOTION_DURATION_MS
+            ) {
+                throw IllegalStateException(
+                    "Trim the video to 3 minutes or less for Smooth Motion."
+                )
+            }
+            val analysisShare = when {
+                options.smoothMotion && options.stabilize -> 0.2f
+                options.stabilize -> 0.45f
+                else -> 0f
+            }
             val corrections = if (options.stabilize) {
-                val path = motionPath(context, uri, meta, plan, options) { value ->
-                    onProgress(value * 0.45f)
+                val analysisMeta = if (options.smoothMotion) {
+                    meta.copy(fps = min(meta.fps, 60f))
+                } else {
+                    meta
+                }
+                val analysisPlan = if (options.smoothMotion) {
+                    trimPlan(
+                        analysisMeta,
+                        options,
+                        MAX_SMOOTH_MOTION_OUTPUT_FRAMES
+                    )
+                } else {
+                    plan
+                }
+                val path = motionPath(
+                    context, uri, analysisMeta, analysisPlan, options
+                ) { value ->
+                    onProgress(value * analysisShare)
                 }
                 path.corrections(options.stabilizeStrength)
             } else {
@@ -376,18 +418,32 @@ object VideoStabilize {
             }
             val output = File(
                 context.cacheDir,
-                if (options.stabilize) {
-                    "stabilized_${System.currentTimeMillis()}.mp4"
-                } else {
-                    "edited_${System.currentTimeMillis()}.mp4"
+                when {
+                    options.smoothMotion -> "smooth_${System.currentTimeMillis()}.mp4"
+                    options.stabilize -> "stabilized_${System.currentTimeMillis()}.mp4"
+                    else -> "edited_${System.currentTimeMillis()}.mp4"
                 }
             )
-            val renderStart = if (options.stabilize) 0.45f else 0f
-            render(
-                context, uri, retriever, output, meta.width, meta.height, meta.rotation,
-                meta.fps, plan.frameCount, corrections, options,
-                plan.trimStartMs, plan.trimEndMs, plan.startFrame
-            ) { value -> onProgress(renderStart + value * (1f - renderStart)) }
+            try {
+                if (options.smoothMotion) {
+                    renderSmoothMotion(
+                        context, uri, retriever, output, meta, plan, corrections, options
+                    ) { value ->
+                        onProgress(analysisShare + value * (1f - analysisShare))
+                    }
+                } else {
+                    render(
+                        context, uri, retriever, output, meta.width, meta.height,
+                        meta.rotation, meta.fps, plan.frameCount, corrections, options,
+                        plan.trimStartMs, plan.trimEndMs, plan.startFrame
+                    ) { value ->
+                        onProgress(analysisShare + value * (1f - analysisShare))
+                    }
+                }
+            } catch (error: Throwable) {
+                runCatching { output.delete() }
+                throw error
+            }
             onProgress(1f)
             return output
         } finally {
@@ -426,11 +482,15 @@ object VideoStabilize {
         return VideoMeta(durationMs, rotation, width, height, fps)
     }
 
-    private fun trimPlan(meta: VideoMeta, options: VideoEditOptions): TrimPlan {
+    private fun trimPlan(
+        meta: VideoMeta,
+        options: VideoEditOptions,
+        frameCap: Int = MAX_FRAMES
+    ): TrimPlan {
         val trimStartMs = options.trimStartMs.coerceIn(0L, max(0L, meta.durationMs - 100L))
         val trimEndMs = options.trimEndMs.coerceIn(trimStartMs + 100L, meta.durationMs)
         val frameCount = min(
-            MAX_FRAMES,
+            frameCap,
             max(2, ((trimEndMs - trimStartMs) / 1000.0 * meta.fps).roundToInt())
         )
         val startFrame = (trimStartMs / 1000.0 * meta.fps).roundToInt()
@@ -619,7 +679,9 @@ object VideoStabilize {
             val height = buffer.int
             val analysisWidth = buffer.int
             val analysisHeight = buffer.int
-            if (frameCount != plan.frameCount || frameCount !in 2..MAX_FRAMES) return null
+            if (frameCount != plan.frameCount ||
+                frameCount !in 2..MAX_SMOOTH_MOTION_OUTPUT_FRAMES
+            ) return null
             if (width != meta.width || height != meta.height) return null
             if (fps.toRawBits() != meta.fps.toRawBits()) return null
             if (analysisWidth <= 0 || analysisHeight <= 0) return null
@@ -1332,6 +1394,512 @@ object VideoStabilize {
         }
     }
 
+
+    private fun smoothMotionSourceTimes(
+        context: Context,
+        uri: Uri,
+        meta: VideoMeta,
+        plan: TrimPlan
+    ): List<SourceFrameTime> {
+        val trimStartUs = plan.trimStartMs * 1000L
+        val trimEndUs = plan.trimEndMs * 1000L
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            var selected = false
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    extractor.selectTrack(index)
+                    selected = true
+                    break
+                }
+            }
+            if (selected) {
+                val times = mutableListOf<Long>()
+                while (true) {
+                    val sampleTimeUs = extractor.sampleTime
+                    if (sampleTimeUs < 0L) break
+                    times.add(sampleTimeUs)
+                    if (!extractor.advance()) break
+                    if (times.size > MAX_SMOOTH_MOTION_OUTPUT_FRAMES * 4) break
+                }
+                if (times.size >= 2) {
+                    val sorted = times.sorted()
+                    var startIndex = sorted.indexOfLast { it <= trimStartUs }
+                    if (startIndex < 0) startIndex = 0
+                    var endIndex = sorted.indexOfFirst { it >= trimEndUs }
+                    if (endIndex < 0) endIndex = sorted.lastIndex
+                    if (endIndex <= startIndex) {
+                        endIndex = min(sorted.lastIndex, startIndex + 1)
+                    }
+                    return (startIndex..endIndex).map { index ->
+                        SourceFrameTime(index, sorted[index] - trimStartUs)
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+        } finally {
+            runCatching { extractor.release() }
+        }
+        val frameCount = max(
+            2,
+            ((plan.trimEndMs - plan.trimStartMs) / 1000.0 * meta.fps).roundToInt() + 1
+        )
+        return List(frameCount) { index ->
+            SourceFrameTime(
+                plan.startFrame + index,
+                (index * 1_000_000.0 / meta.fps).toLong()
+            )
+        }
+    }
+
+    private fun smoothMotionOutputSize(
+        processWidth: Int,
+        processHeight: Int,
+        options: VideoEditOptions
+    ): Pair<Int, Int> {
+        val userRotation = ((options.rotationDegrees % 360f) + 360f) % 360f
+        var baseWidth = processWidth
+        var baseHeight = processHeight
+        if (userRotation == 90f || userRotation == 270f) {
+            baseWidth = processHeight
+            baseHeight = processWidth
+        }
+        val cropAspect = options.cropAspect?.takeIf { it > 0f }
+        if (cropAspect != null) {
+            val baseAspect = baseWidth.toFloat() / baseHeight.toFloat()
+            if (baseAspect > cropAspect) {
+                baseWidth = (baseHeight * cropAspect).roundToInt()
+            } else {
+                baseHeight = (baseWidth / cropAspect).roundToInt()
+            }
+        }
+        return max(2, baseWidth - baseWidth % 2) to
+            max(2, baseHeight - baseHeight % 2)
+    }
+
+    private fun smoothMotionCorrection(
+        corrections: List<Pair<Float, Float>>,
+        outputUs: Long,
+        durationUs: Long,
+        scaleX: Float,
+        scaleY: Float
+    ): Pair<Float, Float> {
+        if (corrections.isEmpty()) return 0f to 0f
+        if (corrections.size == 1 || durationUs <= 0L) {
+            val correction = corrections.first()
+            return correction.first * scaleX to correction.second * scaleY
+        }
+        val position = (outputUs.toDouble() / durationUs.toDouble() *
+            (corrections.size - 1)).toFloat().coerceIn(0f, corrections.lastIndex.toFloat())
+        val firstIndex = position.toInt().coerceIn(0, corrections.lastIndex)
+        val secondIndex = min(corrections.lastIndex, firstIndex + 1)
+        val fraction = position - firstIndex
+        val first = corrections[firstIndex]
+        val second = corrections[secondIndex]
+        return (first.first + (second.first - first.first) * fraction) * scaleX to
+            (first.second + (second.second - first.second) * fraction) * scaleY
+    }
+
+    private fun isSmoothMotionSceneCut(first: Bitmap, second: Bitmap): Boolean {
+        val columns = 48
+        val rows = 27
+        var differenceSum = 0L
+        var changed = 0
+        var samples = 0
+        for (row in 0 until rows) {
+            val firstY = ((row + 0.5f) / rows * first.height).toInt()
+                .coerceIn(0, first.height - 1)
+            val secondY = ((row + 0.5f) / rows * second.height).toInt()
+                .coerceIn(0, second.height - 1)
+            for (column in 0 until columns) {
+                val firstX = ((column + 0.5f) / columns * first.width).toInt()
+                    .coerceIn(0, first.width - 1)
+                val secondX = ((column + 0.5f) / columns * second.width).toInt()
+                    .coerceIn(0, second.width - 1)
+                val firstPixel = first.getPixel(firstX, firstY)
+                val secondPixel = second.getPixel(secondX, secondY)
+                val difference = (
+                    abs(((firstPixel shr 16) and 0xFF) - ((secondPixel shr 16) and 0xFF)) +
+                        abs(((firstPixel shr 8) and 0xFF) - ((secondPixel shr 8) and 0xFF)) +
+                        abs((firstPixel and 0xFF) - (secondPixel and 0xFF))
+                    ) / 3
+                differenceSum += difference
+                if (difference > 60) changed++
+                samples++
+            }
+        }
+        if (samples == 0) return false
+        val meanDifference = differenceSum.toFloat() / samples
+        val changedFraction = changed.toFloat() / samples
+        return meanDifference > 68f ||
+            (meanDifference > 42f && changedFraction > 0.62f)
+    }
+
+    private suspend fun renderSmoothMotion(
+        context: Context,
+        uri: Uri,
+        retriever: MediaMetadataRetriever,
+        output: File,
+        meta: VideoMeta,
+        plan: TrimPlan,
+        corrections: List<Pair<Float, Float>>,
+        options: VideoEditOptions,
+        onProgress: (Float) -> Unit
+    ) {
+        val durationMs = plan.trimEndMs - plan.trimStartMs
+        val durationUs = durationMs * 1000L
+        val outputFrameCount = min(
+            MAX_SMOOTH_MOTION_OUTPUT_FRAMES,
+            smoothMotionOutputFrameCount(durationMs)
+        )
+        val (processWidth, processHeight) = smoothMotionProcessSize(
+            meta.width,
+            meta.height,
+            options.smoothMotionResolution
+        )
+        val (outWidth, outHeight) = smoothMotionOutputSize(
+            processWidth,
+            processHeight,
+            options
+        )
+        val sourceTimes = smoothMotionSourceTimes(context, uri, meta, plan)
+        if (sourceTimes.size < 2) {
+            throw IllegalStateException("Could not read frames from this video")
+        }
+        val format = MediaFormat.createVideoFormat(
+            MediaFormat.MIMETYPE_VIDEO_AVC,
+            outWidth,
+            outHeight
+        )
+        val bitrate = (outWidth.toLong() * outHeight * 60L * 0.12f)
+            .roundToInt().coerceIn(2_000_000, 48_000_000)
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        format.setInteger(
+            MediaFormat.KEY_COLOR_FORMAT,
+            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        )
+        val (encoder, inputSurface) = startEncoder(format)
+        val drainStop = AtomicBoolean(false)
+        val drainEndSignalledAtMs = AtomicLong(0L)
+        val drainError = AtomicReference<Throwable?>(null)
+        val muxerStarted = AtomicBoolean(false)
+        val videoTrack = AtomicInteger(-1)
+        val audioTrack = AtomicInteger(-1)
+        var drainThread: Thread? = null
+        var muxer: MediaMuxer? = null
+        var audioExtractor: MediaExtractor? = null
+        var renderer: SurfaceRenderer? = null
+        var interpolator: MotionInterpolator? = null
+        val frameCache = mutableMapOf<Int, Bitmap>()
+        var previousBitmap: Bitmap? = null
+        var nextBitmap: Bitmap? = null
+        try {
+            muxer = MediaMuxer(
+                output.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+            audioExtractor = MediaExtractor()
+            audioExtractor.setDataSource(context, uri, null)
+            var audioFormat: MediaFormat? = null
+            for (index in 0 until audioExtractor.trackCount) {
+                val trackFormat = audioExtractor.getTrackFormat(index)
+                val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioExtractor.selectTrack(index)
+                    audioFormat = trackFormat
+                    break
+                }
+            }
+            val activeMuxer = muxer
+            drainThread = Thread({
+                val bufferInfo = MediaCodec.BufferInfo()
+                try {
+                    while (!drainStop.get()) {
+                        val endSignalledAtMs = drainEndSignalledAtMs.get()
+                        if (endSignalledAtMs > 0L &&
+                            System.currentTimeMillis() - endSignalledAtMs > 15_000L
+                        ) {
+                            break
+                        }
+                        val index = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                        when {
+                            index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                                videoTrack.set(activeMuxer.addTrack(encoder.outputFormat))
+                                if (audioFormat != null) {
+                                    audioTrack.set(activeMuxer.addTrack(audioFormat))
+                                }
+                                activeMuxer.start()
+                                muxerStarted.set(true)
+                            }
+                            index >= 0 -> {
+                                val buffer = encoder.getOutputBuffer(index)
+                                if (buffer != null && muxerStarted.get() &&
+                                    bufferInfo.size > 0 &&
+                                    bufferInfo.flags and
+                                        MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                                ) {
+                                    buffer.position(bufferInfo.offset)
+                                    buffer.limit(bufferInfo.offset + bufferInfo.size)
+                                    activeMuxer.writeSampleData(
+                                        videoTrack.get(),
+                                        buffer,
+                                        bufferInfo
+                                    )
+                                }
+                                val done = bufferInfo.flags and
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                                encoder.releaseOutputBuffer(index, false)
+                                if (done) break
+                            }
+                        }
+                    }
+                } catch (error: Throwable) {
+                    drainError.set(error)
+                }
+            }, "mola-smooth-motion-drain").apply { start() }
+
+            val sourcePixels = meta.width.toLong() * meta.height.toLong()
+            val batchSize = when {
+                sourcePixels > 4_000_000L -> 1
+                sourcePixels > 2_000_000L -> 2
+                else -> 4
+            }
+            fun scaleFrame(frame: Bitmap): Bitmap {
+                if (frame.width == processWidth && frame.height == processHeight) {
+                    return frame
+                }
+                val scaled = Bitmap.createScaledBitmap(
+                    frame,
+                    processWidth,
+                    processHeight,
+                    true
+                )
+                if (scaled != frame && !frame.isRecycled) frame.recycle()
+                return scaled
+            }
+            fun claimFrame(source: SourceFrameTime): Bitmap? {
+                if (source.index !in frameCache) {
+                    frameCache.values.forEach { frame ->
+                        if (!frame.isRecycled) frame.recycle()
+                    }
+                    frameCache.clear()
+                    val frames = runCatching {
+                        retriever.getFramesAtIndex(source.index, batchSize)
+                    }.getOrNull().orEmpty()
+                    frames.forEachIndexed { offset, frame ->
+                        frameCache[source.index + offset] = frame
+                    }
+                }
+                val cached = frameCache.remove(source.index)
+                if (cached != null) return scaleFrame(cached)
+                val absoluteUs = plan.trimStartMs * 1000L + source.relativeUs
+                val frame = runCatching {
+                    retriever.getFrameAtTime(
+                        absoluteUs.coerceAtLeast(0L),
+                        MediaMetadataRetriever.OPTION_CLOSEST
+                    )
+                }.getOrNull() ?: return null
+                return scaleFrame(frame)
+            }
+
+            renderer = SurfaceRenderer(
+                inputSurface,
+                outWidth,
+                outHeight,
+                meta.width,
+                meta.height,
+                options
+            )
+            var position = 0
+            previousBitmap = claimFrame(sourceTimes[0])
+            nextBitmap = claimFrame(sourceTimes[1])
+            var sceneCut = false
+            fun refreshSceneCut() {
+                val first = previousBitmap
+                val second = nextBitmap
+                val gapUs = if (position + 1 < sourceTimes.size) {
+                    sourceTimes[position + 1].relativeUs -
+                        sourceTimes[position].relativeUs
+                } else {
+                    0L
+                }
+                sceneCut = first != null && second != null && gapUs > 18_000L &&
+                    isSmoothMotionSceneCut(first, second)
+            }
+            refreshSceneCut()
+            val zoom = if (options.stabilize) ZOOM else 1f
+            val correctionScaleX = outWidth.toFloat() / meta.width.toFloat()
+            val correctionScaleY = outHeight.toFloat() / meta.height.toFloat()
+            var lastProgress = -1f
+            for (outputIndex in 0 until outputFrameCount) {
+                currentCoroutineContext().ensureActive()
+                val outputUs = outputIndex * 1_000_000L / 60L
+                var newPosition = position
+                while (newPosition + 1 < sourceTimes.size &&
+                    sourceTimes[newPosition + 1].relativeUs <= outputUs
+                ) {
+                    newPosition++
+                }
+                if (newPosition != position) {
+                    if (newPosition == position + 1) {
+                        previousBitmap?.let { frame ->
+                            if (!frame.isRecycled) frame.recycle()
+                        }
+                        previousBitmap = nextBitmap
+                        nextBitmap = sourceTimes.getOrNull(newPosition + 1)?.let { source ->
+                            claimFrame(source)
+                        }
+                    } else {
+                        previousBitmap?.let { frame ->
+                            if (!frame.isRecycled) frame.recycle()
+                        }
+                        nextBitmap?.let { frame ->
+                            if (!frame.isRecycled) frame.recycle()
+                        }
+                        previousBitmap = claimFrame(sourceTimes[newPosition])
+                        nextBitmap = sourceTimes.getOrNull(newPosition + 1)?.let { source ->
+                            claimFrame(source)
+                        }
+                    }
+                    position = newPosition
+                    refreshSceneCut()
+                }
+                val first = previousBitmap
+                val second = nextBitmap
+                val firstTimeUs = sourceTimes[position].relativeUs
+                val secondTimeUs = sourceTimes.getOrNull(position + 1)?.relativeUs
+                val bitmap = when {
+                    first == null && second == null ->
+                        throw IllegalStateException("Could not read frames from this video")
+                    first == null -> second!!
+                    second == null || secondTimeUs == null -> first
+                    abs(outputUs - firstTimeUs) <= 1_000L -> first
+                    abs(secondTimeUs - outputUs) <= 1_000L -> second
+                    sceneCut -> {
+                        if (outputUs - firstTimeUs <= secondTimeUs - outputUs) {
+                            first
+                        } else {
+                            second
+                        }
+                    }
+                    secondTimeUs - firstTimeUs <= 18_667L -> {
+                        if (outputUs - firstTimeUs <= secondTimeUs - outputUs) {
+                            first
+                        } else {
+                            second
+                        }
+                    }
+                    else -> {
+                        val activeInterpolator = interpolator ?: try {
+                            MotionInterpolator(
+                                context,
+                                processWidth,
+                                processHeight
+                            ).also { interpolator = it }
+                        } catch (error: OutOfMemoryError) {
+                            throw IllegalStateException(
+                                "Not enough memory for this resolution. " +
+                                    "Choose a lower Smooth Motion resolution."
+                            )
+                        }
+                        val timestep = (outputUs - firstTimeUs).toFloat() /
+                            (secondTimeUs - firstTimeUs).toFloat()
+                        try {
+                            activeInterpolator.interpolate(first, second, timestep)
+                        } catch (error: OutOfMemoryError) {
+                            throw IllegalStateException(
+                                "Not enough memory for this resolution. " +
+                                    "Choose a lower Smooth Motion resolution."
+                            )
+                        }
+                    }
+                }
+                val correction = if (options.stabilize) {
+                    smoothMotionCorrection(
+                        corrections,
+                        outputUs,
+                        durationUs,
+                        correctionScaleX,
+                        correctionScaleY
+                    )
+                } else {
+                    0f to 0f
+                }
+                renderer.draw(
+                    bitmap,
+                    correction.first,
+                    correction.second,
+                    zoom,
+                    outputIndex * 1_000_000_000L / 60L
+                )
+                val progress = (outputIndex + 1).toFloat() /
+                    outputFrameCount * 0.96f
+                if (progress - lastProgress >= 0.005f ||
+                    outputIndex == outputFrameCount - 1
+                ) {
+                    lastProgress = progress
+                    onProgress(progress)
+                }
+            }
+            encoder.signalEndOfInputStream()
+            drainEndSignalledAtMs.set(System.currentTimeMillis())
+            drainThread?.join(16_000)
+            drainError.get()?.let { throw it }
+            if (!muxerStarted.get()) {
+                throw IllegalStateException("Could not render this video")
+            }
+            if (audioTrack.get() >= 0 && audioExtractor != null) {
+                copyAudio(
+                    audioExtractor,
+                    muxer,
+                    audioTrack.get(),
+                    plan.trimStartMs,
+                    plan.trimEndMs
+                )
+            }
+            onProgress(1f)
+        } catch (error: CancellationException) {
+            runCatching { output.delete() }
+            throw error
+        } catch (error: OutOfMemoryError) {
+            runCatching { output.delete() }
+            throw IllegalStateException(
+                "Not enough memory for this resolution. " +
+                    "Choose a lower Smooth Motion resolution."
+            )
+        } catch (error: Throwable) {
+            runCatching { output.delete() }
+            throw error
+        } finally {
+            previousBitmap?.let { frame ->
+                if (!frame.isRecycled) frame.recycle()
+            }
+            nextBitmap?.let { frame ->
+                if (!frame.isRecycled) frame.recycle()
+            }
+            frameCache.values.forEach { frame ->
+                if (!frame.isRecycled) frame.recycle()
+            }
+            runCatching { interpolator?.close() }
+            runCatching { renderer?.release() }
+            drainStop.set(true)
+            runCatching { drainThread?.join(2000) }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { inputSurface.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { audioExtractor?.release() }
+        }
+    }
+
     private suspend fun renderGpuFrames(
         context: Context,
         uri: Uri,
@@ -1518,7 +2086,11 @@ object VideoStabilize {
     }
 
     fun saveToGallery(context: Context, file: File): Uri {
-        val name = (if (file.name.startsWith("edited_")) "Edit_" else "Stabilized_") +
+        val name = when {
+            file.name.startsWith("smooth_") -> "Smooth_"
+            file.name.startsWith("edited_") -> "Edit_"
+            else -> "Stabilized_"
+        } +
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)

@@ -167,6 +167,7 @@ fun loadMediaItemByUri(context: Context, uri: Uri): MediaItem? {
         MediaStore.MediaColumns.DISPLAY_NAME,
         MediaStore.MediaColumns.DATE_ADDED,
         MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.BUCKET_ID,
         MediaStore.MediaColumns.DATE_TAKEN,
         MediaStore.MediaColumns.WIDTH,
         MediaStore.MediaColumns.HEIGHT,
@@ -222,6 +223,7 @@ fun loadMediaItemByUri(context: Context, uri: Uri): MediaItem? {
             video = video,
             durationMs = if (video) longValue(MediaStore.Video.Media.DURATION) else 0L,
             album = stringValue(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME).ifBlank { "More" },
+            albumId = longValue(MediaStore.MediaColumns.BUCKET_ID),
             dateTakenMillis = longValue(MediaStore.MediaColumns.DATE_TAKEN),
             widthPx = intValue(MediaStore.MediaColumns.WIDTH),
             heightPx = intValue(MediaStore.MediaColumns.HEIGHT),
@@ -249,6 +251,7 @@ private fun loadMediaItemFromFiles(context: Context, uri: Uri): MediaItem? {
         MediaStore.MediaColumns.DISPLAY_NAME,
         MediaStore.MediaColumns.DATE_ADDED,
         MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.BUCKET_ID,
         MediaStore.MediaColumns.DATE_TAKEN,
         MediaStore.MediaColumns.WIDTH,
         MediaStore.MediaColumns.HEIGHT,
@@ -325,6 +328,7 @@ private fun loadMediaItemFromFiles(context: Context, uri: Uri): MediaItem? {
             video = video,
             durationMs = 0L,
             album = stringValue(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME).ifBlank { "More" },
+            albumId = longValue(MediaStore.MediaColumns.BUCKET_ID),
             dateTakenMillis = longValue(MediaStore.MediaColumns.DATE_TAKEN),
             widthPx = intValue(MediaStore.MediaColumns.WIDTH),
             heightPx = intValue(MediaStore.MediaColumns.HEIGHT),
@@ -435,6 +439,7 @@ private fun rescueItemsFromFiles(context: Context, kind: String): List<MediaItem
         MediaStore.MediaColumns.DISPLAY_NAME,
         MediaStore.MediaColumns.DATE_ADDED,
         MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.BUCKET_ID,
         MediaStore.MediaColumns.DATE_TAKEN,
         MediaStore.MediaColumns.WIDTH,
         MediaStore.MediaColumns.HEIGHT,
@@ -559,6 +564,7 @@ fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, lim
         MediaStore.MediaColumns.DISPLAY_NAME,
         MediaStore.MediaColumns.DATE_ADDED,
         MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+        MediaStore.MediaColumns.BUCKET_ID,
         MediaStore.MediaColumns.DATE_TAKEN,
         MediaStore.MediaColumns.WIDTH,
         MediaStore.MediaColumns.HEIGHT,
@@ -601,6 +607,7 @@ fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, lim
         val nameIndex = index(MediaStore.MediaColumns.DISPLAY_NAME)
         val timestampIndex = index(MediaStore.MediaColumns.DATE_ADDED)
         val albumIndex = index(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+        val albumIdIndex = index(MediaStore.MediaColumns.BUCKET_ID)
         val dateTakenIndex = index(MediaStore.MediaColumns.DATE_TAKEN)
         val widthIndex = index(MediaStore.MediaColumns.WIDTH)
         val heightIndex = index(MediaStore.MediaColumns.HEIGHT)
@@ -620,6 +627,7 @@ fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, lim
                 video = video,
                 durationMs = if (durationIndex >= 0) k.getLong(durationIndex) else 0L,
                 album = if (albumIndex >= 0) k.getString(albumIndex) ?: "More" else "More",
+                albumId = if (albumIdIndex >= 0) k.getLong(albumIdIndex) else 0L,
                 dateTakenMillis = if (dateTakenIndex >= 0) k.getLong(dateTakenIndex) else 0L,
                 widthPx = if (widthIndex >= 0) k.getInt(widthIndex) else 0,
                 heightPx = if (heightIndex >= 0) k.getInt(heightIndex) else 0,
@@ -638,6 +646,10 @@ fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, lim
 fun deleteMediaDirectly(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
     for (item in items) {
+        if (isMediaInLockedAlbum(context, item)) {
+            remaining += item.uri
+            continue
+        }
         if (item.vaultId != null) {
             MolaVault.deleteEntry(context, item.vaultId)
             continue
@@ -655,6 +667,10 @@ fun trashMediaDirectly(context: Context, items: List<MediaItem>, trash: Boolean)
     if (Build.VERSION.SDK_INT < 30) return items.map { it.uri }
     val remaining = mutableListOf<Uri>()
     for (item in items) {
+        if (isMediaInLockedAlbum(context, item)) {
+            remaining += item.uri
+            continue
+        }
         val owned = item.ownerPackage == context.packageName || canManageMedia(context)
         val updated = owned && runCatching {
             val values = ContentValues().apply {
@@ -739,6 +755,10 @@ private fun renameMedia(context: Context, item: MediaItem, wanted: String): Bool
 fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
     for (item in items) {
+        if (isMediaInLockedAlbum(context, item)) {
+            remaining += item.uri
+            continue
+        }
         if (item.vaultId != null || isMolaTrashName(item.name)) continue
         if (MolaCode.encryptionEnabled(context)) {
             val result = MolaVault.encryptItem(context, item, "trash")
@@ -755,10 +775,12 @@ fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
 }
 
 fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
-    val vaultItems = items.filter { it.vaultId != null }
-    val renamed = items.filter { it.vaultId == null && isMolaTrashName(it.name) }
-    val systemTrashed = items.filter { it.vaultId == null && !isMolaTrashName(it.name) }
-    val remaining = mutableListOf<Uri>()
+    val lockedItems = lockedAlbumItems(context, items)
+    val unlockedItems = items.filterNot { it in lockedItems }
+    val vaultItems = unlockedItems.filter { it.vaultId != null }
+    val renamed = unlockedItems.filter { it.vaultId == null && isMolaTrashName(it.name) }
+    val systemTrashed = unlockedItems.filter { it.vaultId == null && !isMolaTrashName(it.name) }
+    val remaining = lockedItems.map { it.uri }.toMutableList()
     for (item in vaultItems) {
         MolaVault.restoreEntry(context, item.vaultId!!)
     }
@@ -774,6 +796,7 @@ fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
 }
 
 fun hideMedia(context: Context, item: MediaItem, allowEncryption: Boolean = true): Boolean {
+    if (isMediaInLockedAlbum(context, item)) return false
     if (item.vaultId != null || isMolaHideName(item.name)) return true
     if (allowEncryption && MolaCode.encryptionEnabled(context)) {
         val result = MolaVault.encryptItem(context, item, "hidden") ?: return false
@@ -783,6 +806,7 @@ fun hideMedia(context: Context, item: MediaItem, allowEncryption: Boolean = true
 }
 
 fun unhideMedia(context: Context, item: MediaItem): Boolean {
+    if (isMediaInLockedAlbum(context, item)) return false
     if (item.vaultId != null) return MolaVault.restoreEntry(context, item.vaultId)
     val renamed = !isMolaHideName(item.name) ||
         renameMedia(context, item, unhiddenMolaName(item.name))

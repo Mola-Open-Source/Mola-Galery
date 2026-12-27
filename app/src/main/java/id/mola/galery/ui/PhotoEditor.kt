@@ -6,6 +6,7 @@ import id.mola.galery.ui.glass.MolaGlass
 import id.mola.galery.ui.glass.liquidGlass
 import id.mola.galery.ui.glass.LiquidBottomTab
 import id.mola.galery.ui.glass.LiquidBottomTabs
+import id.mola.galery.ui.glass.LiquidSwitch
 import id.mola.galery.ui.glass.rememberGlassBackdrop
 
 import android.content.ContentValues
@@ -113,6 +114,8 @@ import id.mola.galery.data.FeatureModel
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.StabilizerModel
+import id.mola.galery.data.SmoothMotionModel
+import id.mola.galery.data.SmoothMotionResolution
 import id.mola.galery.data.isMolaLighterEnhanceEnabled
 import id.mola.galery.data.isMolaLighterEraserEnabled
 import id.mola.galery.data.isMolaLighterStabilizerEnabled
@@ -526,13 +529,18 @@ fun PhotoEditor(
     }
     var videoExporting by remember { mutableStateOf(false) }
     var aiMode by remember(item.uri) { mutableIntStateOf(0) }
+    var videoAiMode by remember(item.uri) { mutableIntStateOf(0) }
+    var smoothMotionResolution by remember(item.uri) {
+        mutableStateOf(SmoothMotionResolution.BALANCED)
+    }
+    var includeStabilize by remember(item.uri) { mutableStateOf(false) }
     var enhanceTier by remember(item.uri) { mutableStateOf(FeatureModel.effectiveTier(context)) }
     var eraserTier by remember(item.uri) { mutableStateOf(AiEraserModel.effectiveTier(context)) }
     var stabilizerTier by remember(item.uri) { mutableStateOf(StabilizerModel.effectiveTier(context)) }
     val lighterStabilizer = remember(item.uri) { isMolaLighterStabilizerEnabled(context) }
     val lighterEnhance = remember(item.uri) { isMolaLighterEnhanceEnabled(context) }
     val lighterEraser = remember(item.uri) { isMolaLighterEraserEnabled(context) }
-    var modelDropdown by remember { mutableStateOf<ModelDropdownRequest?>(null) }
+    var modelDropdown by remember { mutableStateOf<EditorDropdownRequest?>(null) }
     var brushSize by remember { mutableIntStateOf(35) }
     var eraserStrokes by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
@@ -589,7 +597,10 @@ fun PhotoEditor(
         draft = newState
     }
 
-    fun videoOptions(stabilize: Boolean): VideoEditOptions = VideoEditOptions(
+    fun videoOptions(
+        stabilize: Boolean,
+        smoothMotion: Boolean = false
+    ): VideoEditOptions = VideoEditOptions(
         trimStartMs = trimStartMs,
         trimEndMs = trimEndMs,
         colorMatrix = editColorMatrix(draft),
@@ -604,13 +615,18 @@ fun PhotoEditor(
         bokeh = draft.bokeh,
         stabilize = stabilize,
         stabilizeStrength = stabilizeStrength,
-        stabilizeQuality = stabilizeQuality
+        stabilizeQuality = stabilizeQuality,
+        smoothMotion = smoothMotion,
+        smoothMotionResolution = smoothMotionResolution
     )
 
     val hasTrimEdits = item.video &&
         (trimStartMs > 0L || (item.durationMs > 0L && trimEndMs < item.durationMs))
 
-    LaunchedEffect(draft, trimStartMs, trimEndMs, stabilizeStrength, stabilizeQuality) {
+    LaunchedEffect(
+        draft, trimStartMs, trimEndMs, stabilizeStrength, stabilizeQuality,
+        smoothMotionResolution, includeStabilize
+    ) {
         if (item.video && enhanceProgress == null) stabilizedFile = null
     }
 
@@ -896,7 +912,11 @@ fun PhotoEditor(
                     enhanceProgress?.let { progress ->
                         LiquidFillLoading(
                             progress, Modifier.fillMaxSize(),
-                            if (videoExporting) "Exporting" else "Stabilizing"
+                            when {
+                                videoExporting -> "Exporting"
+                                videoAiMode == 1 -> "Smoothing"
+                                else -> "Stabilizing"
+                            }
                         )
                     }
                     if (stabilizedFile != null && enhanceProgress == null) {
@@ -1233,7 +1253,15 @@ fun PhotoEditor(
                             when (tab) {
                                 0 -> 126.dp
                                 1 -> 132.dp
-                                4 -> if (item.video) 176.dp else 150.dp
+                                4 -> if (!item.video) {
+                                    150.dp
+                                } else if (videoAiMode == 0) {
+                                    220.dp
+                                } else if (includeStabilize) {
+                                    236.dp
+                                } else {
+                                    208.dp
+                                }
                                 5 -> 150.dp
                                 else -> 128.dp
                             }
@@ -1447,22 +1475,37 @@ fun PhotoEditor(
                         modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 16.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Stabilize", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.weight(1f))
-                            if (!lighterStabilizer) stabilizerTier?.let { tier ->
-                                ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
-                                    modelDropdown = ModelDropdownRequest(
-                                        pack = StabilizerModel,
-                                        tiers = StabilizerModel.downloadedTiers(context),
-                                        selected = tier,
-                                        anchor = anchor
-                                    ) { chosen ->
-                                        StabilizerModel.setSelectedTier(context, chosen)
-                                        stabilizerTier = chosen
+                            Row(
+                                modifier = Modifier
+                                    .liquidGlass(RoundedCornerShape(50), pressEffect = true)
+                                    .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
+                                    .padding(3.dp)
+                            ) {
+                                listOf("Stabilize", "Smooth Motion").forEachIndexed { mode, label ->
+                                    val selected = videoAiMode == mode
+                                    Box(
+                                        modifier = Modifier.height(28.dp)
+                                            .then(
+                                                if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                                                else Modifier
+                                            )
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                enabled = enhanceProgress == null
+                                            ) { videoAiMode = mode }
+                                            .padding(horizontal = 11.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (selected) Color.Black else Color.White,
+                                            fontSize = 13.sp, fontWeight = FontWeight.Medium
+                                        )
                                     }
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
                             }
+                            Spacer(modifier = Modifier.weight(1f))
                             Box(
                                 modifier = Modifier.height(34.dp)
                                     .liquidGlass(
@@ -1476,15 +1519,29 @@ fun PhotoEditor(
                                         if (enhanceProgress != null) {
                                             enhanceJob?.cancel()
                                             enhanceMessage = "Cancelling..."
-                                        } else if (!lighterStabilizer &&
+                                        } else if (videoAiMode == 1 &&
+                                            !SmoothMotionModel.isDownloaded(context)
+                                        ) {
+                                            enhanceMessage =
+                                                "Mola Smooth Motion Feature model not downloaded yet."
+                                        } else if ((videoAiMode == 0 || includeStabilize) &&
+                                            !lighterStabilizer &&
                                             !StabilizerModel.isDownloaded(context)
                                         ) {
                                             enhanceMessage =
                                                 "Mola Stabilizer Feature model not downloaded yet."
                                         } else {
+                                            val smoothMotion = videoAiMode == 1
                                             enhanceMessage = null
                                             enhanceProgress = 0f
-                                            val optionsToStabilize = videoOptions(true)
+                                            val optionsToProcess = videoOptions(
+                                                stabilize = if (smoothMotion) {
+                                                    includeStabilize
+                                                } else {
+                                                    true
+                                                },
+                                                smoothMotion = smoothMotion
+                                            )
                                             val progressFlow = MutableStateFlow(0f)
                                             enhanceJob = scope.launch {
                                                 val watcher = launch {
@@ -1493,16 +1550,28 @@ fun PhotoEditor(
                                                 try {
                                                     val result = withContext(Dispatchers.Default) {
                                                         VideoStabilize.export(
-                                                            context, item.uri, optionsToStabilize
+                                                            context, item.uri, optionsToProcess
                                                         ) { value -> progressFlow.value = value }
                                                     }
                                                     stabilizedFile = result
                                                     showBefore = false
-                                                    enhanceMessage = "Tap Done to save stabilized video."
+                                                    enhanceMessage = if (smoothMotion) {
+                                                        "Tap Done to save smooth video."
+                                                    } else {
+                                                        "Tap Done to save stabilized video."
+                                                    }
                                                 } catch (error: CancellationException) {
-                                                    enhanceMessage = "Stabilize cancelled."
+                                                    enhanceMessage = if (smoothMotion) {
+                                                        "Smooth Motion cancelled."
+                                                    } else {
+                                                        "Stabilize cancelled."
+                                                    }
                                                 } catch (error: Throwable) {
-                                                    enhanceMessage = "Stabilize failed: ${error.message ?: "unknown error"}"
+                                                    enhanceMessage = if (smoothMotion) {
+                                                        "Smooth Motion failed: ${error.message ?: "unknown error"}"
+                                                    } else {
+                                                        "Stabilize failed: ${error.message ?: "unknown error"}"
+                                                    }
                                                 } finally {
                                                     watcher.cancel()
                                                     enhanceProgress = null
@@ -1517,36 +1586,193 @@ fun PhotoEditor(
                                 Text(
                                     when {
                                         enhanceProgress != null -> "Cancel"
-                                        stabilizedFile == null -> "Stabilize"
-                                        else -> "Again"
+                                        stabilizedFile != null -> "Again"
+                                        videoAiMode == 1 -> "Smooth"
+                                        else -> "Stabilize"
                                     },
                                     color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(22.dp).padding(top = 9.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
+                        if (videoAiMode == 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Resolution",
+                                    color = Color(0xFFC7C7CC),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                EditorDropdownPill(
+                                    smoothMotionResolution.label,
+                                    enabled = enhanceProgress == null
+                                ) { anchor ->
+                                    val resolutions = SmoothMotionResolution.entries
+                                    modelDropdown = EditorDropdownRequest(
+                                        labels = resolutions.map { resolution ->
+                                            when (resolution) {
+                                                SmoothMotionResolution.LIGHT -> "Light 480p"
+                                                SmoothMotionResolution.BALANCED -> "Balanced 720p"
+                                                SmoothMotionResolution.SMART -> "Smart 1080p"
+                                                SmoothMotionResolution.ORIGINAL -> {
+                                                    if (item.widthPx > 0 && item.heightPx > 0) {
+                                                        "Original ${item.widthPx}x${item.heightPx}"
+                                                    } else {
+                                                        "Original"
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        selectedIndex = resolutions.indexOf(smoothMotionResolution),
+                                        anchor = anchor
+                                    ) { index ->
+                                        smoothMotionResolution = resolutions[index]
+                                    }
+                                }
+                            }
                             Text(
-                                "Strength ${stabilizeStrength.roundToInt()}",
-                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                text = when (smoothMotionResolution) {
+                                    SmoothMotionResolution.LIGHT ->
+                                        "Light, up to 480p, locked 60 FPS"
+                                    SmoothMotionResolution.BALANCED ->
+                                        "Balanced, up to 720p, locked 60 FPS"
+                                    SmoothMotionResolution.SMART ->
+                                        "Smart, up to 1080p, locked 60 FPS"
+                                    SmoothMotionResolution.ORIGINAL -> {
+                                        val dimensions = if (item.widthPx > 0 && item.heightPx > 0) {
+                                            "${item.widthPx}x${item.heightPx}"
+                                        } else {
+                                            "source size"
+                                        }
+                                        if (draft.cropAspect != null) {
+                                            "Original $dimensions source, crop applied, locked 60 FPS"
+                                        } else {
+                                            "Original $dimensions, locked 60 FPS"
+                                        }
+                                    }
+                                },
+                                color = Color(0xFFC7C7CC),
+                                fontSize = 12.sp,
+                                lineHeight = 14.sp,
+                                modifier = Modifier.padding(top = 8.dp)
                             )
+                            if (!SmoothMotionModel.isDownloaded(context)) {
+                                Text(
+                                    "Download Mola Smooth Motion Feature in hidden settings first.",
+                                    color = Color(0xFFFF9F0A),
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Include Stabilize",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                LiquidSwitch(
+                                    checked = includeStabilize,
+                                    onCheckedChange = {
+                                        if (enhanceProgress == null) includeStabilize = it
+                                    }
+                                )
+                            }
+                            if (includeStabilize) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            enabled = enhanceProgress == null
+                                        ) { videoAiMode = 0 },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = buildString {
+                                            append(
+                                                if (lighterStabilizer) {
+                                                    "Built-in Stabilize"
+                                                } else {
+                                                    "Stabilize ${stabilizerTier?.label ?: "model"}"
+                                                }
+                                            )
+                                            append(", Strength ${stabilizeStrength.roundToInt()}")
+                                            append(", Quality ${stabilizeQuality.roundToInt()}%")
+                                        },
+                                        color = Color(0xFFC7C7CC),
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        "Adjust",
+                                        color = Color(0xFF0A84FF),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
-                        Ruler(stabilizeStrength, {}, suffix = "", heightDp = 34) {
-                            if (enhanceProgress == null) stabilizeStrength = it.coerceIn(0f, 100f)
-                        }
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 6.dp),
-                            contentAlignment = Alignment.BottomCenter
-                        ) {
-                            Text(
-                                "Quality ${stabilizeQuality.roundToInt()}%",
-                                color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
-                            )
-                        }
-                        Ruler(stabilizeQuality, {}, suffix = "%", heightDp = 34) {
-                            if (enhanceProgress == null) stabilizeQuality = it.coerceIn(10f, 100f)
+                        if (videoAiMode == 0) {
+                            if (!lighterStabilizer) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Stabilizer model",
+                                        color = Color(0xFFC7C7CC),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    stabilizerTier?.let { tier ->
+                                        EditorDropdownPill(tier.label, enabled = enhanceProgress == null) { anchor ->
+                                            val tiers = StabilizerModel.downloadedTiers(context)
+                                            modelDropdown = EditorDropdownRequest(
+                                                labels = tiers.map { it.label },
+                                                selectedIndex = tiers.indexOf(tier),
+                                                anchor = anchor
+                                            ) { index ->
+                                                val chosen = tiers[index]
+                                                StabilizerModel.setSelectedTier(context, chosen)
+                                                stabilizerTier = chosen
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth().height(22.dp).padding(top = 9.dp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                Text(
+                                    "Strength ${stabilizeStrength.roundToInt()}",
+                                    color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                )
+                            }
+                            Ruler(stabilizeStrength, {}, suffix = "", heightDp = 34) {
+                                if (enhanceProgress == null) stabilizeStrength = it.coerceIn(0f, 100f)
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth().height(20.dp).padding(top = 6.dp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                Text(
+                                    "Quality ${stabilizeQuality.roundToInt()}%",
+                                    color = Color(0xFFC7C7CC), fontSize = 12.sp, lineHeight = 14.sp
+                                )
+                            }
+                            Ruler(stabilizeQuality, {}, suffix = "%", heightDp = 34) {
+                                if (enhanceProgress == null) stabilizeQuality = it.coerceIn(10f, 100f)
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     } else Column(
@@ -1586,13 +1812,14 @@ fun PhotoEditor(
                             Spacer(modifier = Modifier.weight(1f))
                             if (aiMode == 0) {
                                 enhanceTier?.takeUnless { lighterEnhance }?.let { tier ->
-                                    ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
-                                        modelDropdown = ModelDropdownRequest(
-                                            pack = FeatureModel,
-                                            tiers = FeatureModel.downloadedTiers(context),
-                                            selected = tier,
+                                    EditorDropdownPill(tier.label, enabled = enhanceProgress == null) { anchor ->
+                                        val tiers = FeatureModel.downloadedTiers(context)
+                                        modelDropdown = EditorDropdownRequest(
+                                            labels = tiers.map { it.label },
+                                            selectedIndex = tiers.indexOf(tier),
                                             anchor = anchor
-                                        ) { chosen ->
+                                        ) { index ->
+                                            val chosen = tiers[index]
                                             FeatureModel.setSelectedTier(context, chosen)
                                             enhanceTier = chosen
                                         }
@@ -1601,13 +1828,14 @@ fun PhotoEditor(
                                 }
                             } else {
                                 eraserTier?.takeUnless { lighterEraser }?.let { tier ->
-                                    ModelTierPill(tier, enabled = enhanceProgress == null) { anchor ->
-                                        modelDropdown = ModelDropdownRequest(
-                                            pack = AiEraserModel,
-                                            tiers = AiEraserModel.downloadedTiers(context),
-                                            selected = tier,
+                                    EditorDropdownPill(tier.label, enabled = enhanceProgress == null) { anchor ->
+                                        val tiers = AiEraserModel.downloadedTiers(context)
+                                        modelDropdown = EditorDropdownRequest(
+                                            labels = tiers.map { it.label },
+                                            selectedIndex = tiers.indexOf(tier),
                                             anchor = anchor
-                                        ) { chosen ->
+                                        ) { index ->
+                                            val chosen = tiers[index]
                                             AiEraserModel.setSelectedTier(context, chosen)
                                             eraserTier = chosen
                                         }
@@ -2013,8 +2241,8 @@ fun PhotoEditor(
                 }
         ) {
             val density = LocalDensity.current
-            val popupWidth = 176.dp
-            val popupHeight = 44.dp * request.tiers.size + 12.dp
+            val popupWidth = 208.dp
+            val popupHeight = 44.dp * request.labels.size + 12.dp
             val anchorLeft = with(density) { request.anchor.left.toDp() }
             val anchorRight = with(density) { request.anchor.right.toDp() }
             val anchorTop = with(density) { request.anchor.top.toDp() }
@@ -2033,7 +2261,7 @@ fun PhotoEditor(
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .padding(vertical = 6.dp)
             ) {
-                request.tiers.forEachIndexed { index, tier ->
+                request.labels.forEachIndexed { index, label ->
                     if (index > 0) EditorMenuDivider()
                     Row(
                         modifier = Modifier
@@ -2043,18 +2271,18 @@ fun PhotoEditor(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {
-                                request.onSelect(tier)
+                                request.onSelect(index)
                                 modelDropdown = null
                             }
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(modifier = Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                            if (tier == request.selected) CheckIcon(Color.White, Modifier.size(15.dp))
+                            if (index == request.selectedIndex) CheckIcon(Color.White, Modifier.size(15.dp))
                         }
                         Spacer(modifier = Modifier.width(7.dp))
                         Text(
-                            text = tier.label,
+                            text = label,
                             color = Color.White,
                             fontSize = 15.sp,
                             maxLines = 1,
@@ -2069,16 +2297,15 @@ fun PhotoEditor(
     }
 }
 
-private data class ModelDropdownRequest(
-    val pack: OptionalModelPack,
-    val tiers: List<ModelTier>,
-    val selected: ModelTier,
+private data class EditorDropdownRequest(
+    val labels: List<String>,
+    val selectedIndex: Int,
     val anchor: Rect,
-    val onSelect: (ModelTier) -> Unit
+    val onSelect: (Int) -> Unit
 )
 
 @Composable
-private fun ModelTierPill(tier: ModelTier, enabled: Boolean, onClick: (Rect) -> Unit) {
+private fun EditorDropdownPill(label: String, enabled: Boolean, onClick: (Rect) -> Unit) {
     var anchor by remember { mutableStateOf<Rect?>(null) }
     Row(
         modifier = Modifier
@@ -2099,7 +2326,7 @@ private fun ModelTierPill(tier: ModelTier, enabled: Boolean, onClick: (Rect) -> 
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = tier.label,
+            text = label,
             color = if (enabled) Color.White else Color(0xFF8E8E93),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
