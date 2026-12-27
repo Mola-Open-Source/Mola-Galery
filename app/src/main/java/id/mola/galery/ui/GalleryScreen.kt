@@ -3402,13 +3402,33 @@ fun MolaScreen() {
                                 false,
                                 { LockIcon(AppTheme.text, Modifier.size(20.dp)) }
                             ) {
-                                lockedAlbums = setAlbumLocked(
-                                    context,
-                                    albumMenu,
-                                    albumMenuId,
-                                    !albumLocked
-                                )
+                                val targetAlbum = albumMenu
+                                val targetAlbumId = albumMenuId
                                 albumMenuName = null
+                                if (albumLocked && !MolaCode.hasCode(context)) {
+                                    lockedAlbums = setAlbumLocked(
+                                        context,
+                                        targetAlbum,
+                                        targetAlbumId,
+                                        false
+                                    )
+                                } else if (albumLocked) {
+                                    requireMolaCodeFresh("Unlock Album") {
+                                        lockedAlbums = setAlbumLocked(
+                                            context,
+                                            targetAlbum,
+                                            targetAlbumId,
+                                            false
+                                        )
+                                    }
+                                } else {
+                                    lockedAlbums = setAlbumLocked(
+                                        context,
+                                        targetAlbum,
+                                        targetAlbumId,
+                                        true
+                                    )
+                                }
                             }
                             if (albumMenuCanReindex && albumMenuCount > 0) {
                                 ContextMenuRow(
