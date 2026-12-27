@@ -74,6 +74,9 @@ import kotlinx.coroutines.withContext
 fun QrCodePopup(
     checking: Boolean,
     results: List<QrCodeResult>?,
+    extractedText: String? = null,
+    extractedCopied: Boolean = false,
+    onCopyExtractedText: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -451,6 +454,46 @@ fun QrCodePopup(
                             parsedAmount != null
                     ) { openResult(result, index) }
                 }
+            }
+            if (!extractedText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(22.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.18f))
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Text(
+                    text = "Extracted Text",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = extractedText,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                GlassPopupButton(
+                    label = if (extractedCopied) "Copy Text Again" else "Copy Text",
+                    tintColor = Color(0xFF0055D4),
+                    modifier = Modifier.fillMaxWidth()
+                ) { onCopyExtractedText() }
             }
         }
     }

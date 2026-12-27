@@ -55,6 +55,10 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -126,6 +130,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -153,6 +158,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -440,30 +446,31 @@ fun MediaViewer(
         if (targetItem.video || checkingQrCode || holdChecking || extractingText) return
         holdChecking = true
         qrCodeResults = null
+        extractedText = null
+        extractedCopied = false
         qrCodeItemUri = targetItem.uri
         val token = ++holdCheckToken
         scope.launch {
-            val qrResult = withContext(Dispatchers.IO) {
+            val qrDeferred = async(Dispatchers.IO) {
                 runCatching { checkQrCodes(context, targetItem) }
                     .getOrDefault(emptyList())
             }
-            if (token != holdCheckToken || qrCodeItemUri != targetItem.uri) return@launch
-            if (qrResult.isNotEmpty()) {
-                holdChecking = false
-                qrCodeResults = qrResult
-                return@launch
-            }
-            val textResult = withContext(Dispatchers.IO) {
+            val textDeferred = async(Dispatchers.IO) {
                 runCatching { id.mola.galery.data.extractText(context, targetItem) }
                     .getOrDefault("")
             }
+            val qrResult = qrDeferred.await()
+            val textResult = textDeferred.await()
             if (token != holdCheckToken || qrCodeItemUri != targetItem.uri) return@launch
             holdChecking = false
-            if (textResult.isBlank()) {
-                qrCodeItemUri = null
-            } else {
+            if (textResult.isNotBlank()) {
                 extractedCopied = false
                 extractedText = textResult
+            }
+            if (qrResult.isNotEmpty()) {
+                qrCodeResults = qrResult
+            } else if (textResult.isBlank()) {
+                qrCodeItemUri = null
             }
         }
     }
@@ -486,6 +493,12 @@ fun MediaViewer(
             wallpaperSubmenuOpen -> wallpaperSubmenuOpen = false
             adjustInfoSubmenuOpen -> adjustInfoSubmenuOpen = false
             personNameOpen -> if (!personNameSaving) personNameOpen = false
+            qrCodeResults != null -> {
+                qrCodeResults = null
+                qrCodeItemUri = null
+                extractedText = null
+                extractingText = false
+            }
             extractedText != null || extractingText -> { extractedText = null; extractingText = false }
             checkingQrCode || holdChecking || qrCodeResults != null -> {
                 checkingQrCode = false
@@ -2538,35 +2551,44 @@ fun MediaViewer(
                     onCancel = { codePrompt = null }
                 )
             }
-            if (holdChecking) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = 112.dp),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .liquidGlass(
-                                RoundedCornerShape(999.dp),
-                                useLens = false,
-                                tintAlpha = 0.45f,
-                                blurDp = 6f
-                            )
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            text = "Checking...",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+            if (holdChecking || checkingQrCode || extractingText) {
+                val shimmerTransition = rememberInfiniteTransition(
+                    label = "holdCheckingShimmer"
+                )
+                val shimmerProgress by shimmerTransition.animateFloat(
+                    initialValue = -0.65f,
+                    targetValue = 1.65f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(
+                            durationMillis = if (MolaGlass.reduceAnimation) 2600 else 1250,
+                            easing = FastOutSlowInEasing
+                        ),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "holdCheckingShimmerProgress"
+                )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val bandWidth = size.width * 0.72f
+                    val startX = shimmerProgress * size.width - bandWidth / 2f
+                    val brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0xFF7DEBFF).copy(alpha = 0.05f),
+                            Color(0xFFB79CFF).copy(alpha = 0.16f),
+                            Color.White.copy(alpha = 0.34f),
+                            Color(0xFFFFB7E6).copy(alpha = 0.18f),
+                            Color(0xFF8FFFE1).copy(alpha = 0.07f),
+                            Color.Transparent
+                        ),
+                        start = Offset(startX, 0f),
+                        end = Offset(startX + bandWidth, 0f)
+                    )
+                    drawRect(brush = brush, size = size)
                 }
             }
             ExtractedTextPopup(
-                visible = extractingText || extractedText != null,
-                extracting = extractingText,
+                visible = extractedText != null && qrCodeResults == null,
+                extracting = false,
                 text = extractedText.orEmpty(),
                 copied = extractedCopied,
                 onCopyAgain = {
@@ -2579,14 +2601,26 @@ fun MediaViewer(
                 },
                 onDismiss = { extractedText = null; extractingText = false }
             )
-            if (checkingQrCode || qrCodeResults != null) {
+            if (qrCodeResults != null) {
                 QrCodePopup(
-                    checking = checkingQrCode,
+                    checking = false,
                     results = qrCodeResults,
+                    extractedText = extractedText,
+                    extractedCopied = extractedCopied,
+                    onCopyExtractedText = {
+                        val result = extractedText.orEmpty()
+                        if (result.isNotBlank()) {
+                            val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboardManager.setPrimaryClip(ClipData.newPlainText("Extracted Text", result))
+                            extractedCopied = true
+                        }
+                    },
                     onDismiss = {
                         checkingQrCode = false
                         qrCodeResults = null
                         qrCodeItemUri = null
+                        extractedText = null
+                        extractingText = false
                     }
                 )
             }

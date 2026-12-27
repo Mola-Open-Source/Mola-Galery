@@ -383,7 +383,7 @@ fun AboutMolaPopup(visible: Boolean, onDismiss: () -> Unit) {
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Version 1.3",
+                        text = "Version 1.4",
                         color = AppTheme.secondary,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center

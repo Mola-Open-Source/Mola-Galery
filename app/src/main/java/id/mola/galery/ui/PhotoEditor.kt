@@ -875,7 +875,6 @@ fun PhotoEditor(
                                 playing = videoPlaying,
                                 onTogglePlay = { videoPlaying = !videoPlaying },
                                 showPlayIcon = false,
-                                showControls = false,
                                 interactive = false,
                                 seekRequestMs = videoSeekAbsoluteMs,
                                 seekNonce = videoSeekNonce,
@@ -1258,7 +1257,7 @@ fun PhotoEditor(
                                 } else if (videoAiMode == 0) {
                                     220.dp
                                 } else if (includeStabilize) {
-                                    236.dp
+                                    208.dp
                                 } else {
                                     208.dp
                                 }
@@ -1481,7 +1480,7 @@ fun PhotoEditor(
                                     .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                                     .padding(3.dp)
                             ) {
-                                listOf("Stabilize", "Smooth Motion").forEachIndexed { mode, label ->
+                                listOf("Stabilize", "Smotion").forEachIndexed { mode, label ->
                                     val selected = videoAiMode == mode
                                     Box(
                                         modifier = Modifier.height(28.dp)
@@ -1523,7 +1522,7 @@ fun PhotoEditor(
                                             !SmoothMotionModel.isDownloaded(context)
                                         ) {
                                             enhanceMessage =
-                                                "Mola Smooth Motion Feature model not downloaded yet."
+                                                "Mola Smotion Feature model not downloaded yet."
                                         } else if ((videoAiMode == 0 || includeStabilize) &&
                                             !lighterStabilizer &&
                                             !StabilizerModel.isDownloaded(context)
@@ -1562,13 +1561,13 @@ fun PhotoEditor(
                                                     }
                                                 } catch (error: CancellationException) {
                                                     enhanceMessage = if (smoothMotion) {
-                                                        "Smooth Motion cancelled."
+                                                        "Smotion cancelled."
                                                     } else {
                                                         "Stabilize cancelled."
                                                     }
                                                 } catch (error: Throwable) {
                                                     enhanceMessage = if (smoothMotion) {
-                                                        "Smooth Motion failed: ${error.message ?: "unknown error"}"
+                                                        "Smotion failed: ${error.message ?: "unknown error"}"
                                                     } else {
                                                         "Stabilize failed: ${error.message ?: "unknown error"}"
                                                     }
@@ -1660,7 +1659,7 @@ fun PhotoEditor(
                             )
                             if (!SmoothMotionModel.isDownloaded(context)) {
                                 Text(
-                                    "Download Mola Smooth Motion Feature in hidden settings first.",
+                                    "Download Mola Smotion Feature in hidden settings first.",
                                     color = Color(0xFFFF9F0A),
                                     fontSize = 12.sp,
                                     lineHeight = 14.sp,
@@ -1684,41 +1683,6 @@ fun PhotoEditor(
                                         if (enhanceProgress == null) includeStabilize = it
                                     }
                                 )
-                            }
-                            if (includeStabilize) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            enabled = enhanceProgress == null
-                                        ) { videoAiMode = 0 },
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = buildString {
-                                            append(
-                                                if (lighterStabilizer) {
-                                                    "Built-in Stabilize"
-                                                } else {
-                                                    "Stabilize ${stabilizerTier?.label ?: "model"}"
-                                                }
-                                            )
-                                            append(", Strength ${stabilizeStrength.roundToInt()}")
-                                            append(", Quality ${stabilizeQuality.roundToInt()}%")
-                                        },
-                                        color = Color(0xFFC7C7CC),
-                                        fontSize = 12.sp,
-                                        lineHeight = 14.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        "Adjust",
-                                        color = Color(0xFF0A84FF),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
                             }
                         }
                         if (videoAiMode == 0) {
@@ -3065,18 +3029,6 @@ private fun TrimTimeline(
     }
 }
 
-private fun formatPlayerTime(ms: Long): String {
-    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        "%d:%02d:%02d".format(hours, minutes, seconds)
-    } else {
-        "%d:%02d".format(minutes, seconds)
-    }
-}
-
 @Composable
 private fun EditorVideoPreview(
     uri: Uri,
@@ -3085,7 +3037,6 @@ private fun EditorVideoPreview(
     playing: Boolean = true,
     onTogglePlay: () -> Unit = {},
     showPlayIcon: Boolean = true,
-    showControls: Boolean = true,
     interactive: Boolean = true,
     onPositionChanged: (Long) -> Unit = {},
     seekRequestMs: Long = 0L,
@@ -3109,10 +3060,7 @@ private fun EditorVideoPreview(
         mutableStateOf(if (widthPx > 0 && heightPx > 0) widthPx.toFloat() / heightPx.toFloat() else 16f / 9f)
     }
     var errorRetries by remember(uri) { mutableIntStateOf(0) }
-    var muted by remember(uri) { mutableStateOf(true) }
     var positionMs by remember(uri) { mutableLongStateOf(0L) }
-    var durationMs by remember(uri) { mutableLongStateOf(0L) }
-    var scrubFraction by remember(uri) { mutableStateOf<Float?>(null) }
     val player = remember(uri) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context)
             .setLoadControl(
@@ -3167,16 +3115,11 @@ private fun EditorVideoPreview(
     LaunchedEffect(player, playing) {
         if (playing) player.play() else player.pause()
     }
-    LaunchedEffect(player, muted) {
-        player.volume = if (muted) 0f else 1f
-    }
     val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
-    LaunchedEffect(player, showControls) {
-        if (!showControls) return@LaunchedEffect
+    LaunchedEffect(player) {
         while (true) {
             positionMs = player.currentPosition.coerceAtLeast(0L)
             currentOnPositionChanged(positionMs)
-            if (player.duration > 0L) durationMs = player.duration
             delay(100)
         }
     }
@@ -3274,132 +3217,6 @@ private fun EditorVideoPreview(
                     contentAlignment = Alignment.Center
                 ) {
                     PlayIcon(Color.White, Modifier.size(24.dp))
-                }
-            }
-        }
-        if (showControls) {
-            val effectiveEndMs = when {
-                trimEndMs == Long.MAX_VALUE -> durationMs
-                durationMs > 0L -> minOf(trimEndMs, durationMs)
-                else -> trimEndMs
-            }
-            val rangeMs = (effectiveEndMs - trimStartMs).coerceAtLeast(1L)
-            val progressFraction = scrubFraction
-                ?: ((positionMs - trimStartMs).toFloat() / rangeMs).coerceIn(0f, 1f)
-            val displayMs = scrubFraction?.let { (it * rangeMs).toLong() }
-                ?: (positionMs - trimStartMs).coerceIn(0L, rangeMs)
-            fun seekToFraction(fraction: Float) {
-                val targetMs = trimStartMs +
-                    (fraction.coerceIn(0f, 1f) * rangeMs).toLong()
-                player.seekTo(
-                    targetMs.coerceAtMost(
-                        (effectiveEndMs - 50L).coerceAtLeast(trimStartMs)
-                    )
-                )
-                positionMs = targetMs
-            }
-            Row(
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .width(viewWidth)
-                    .padding(horizontal = 10.dp, vertical = 10.dp)
-                    .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f)
-                    .border(
-                        0.5.dp, Color.White.copy(alpha = 0.35f),
-                        RoundedCornerShape(50)
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier.size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) { onTogglePlay() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (playing) {
-                        PauseIcon(Color.White, Modifier.size(20.dp))
-                    } else {
-                        PlayIcon(Color.White, Modifier.size(20.dp))
-                    }
-                }
-                Text(
-                    formatPlayerTime(displayMs),
-                    color = Color.White, fontSize = 11.sp
-                )
-                BoxWithConstraints(
-                    modifier = Modifier.weight(1f).height(32.dp)
-                        .padding(horizontal = 8.dp)
-                        .pointerInput(trimStartMs, effectiveEndMs) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val down = awaitFirstDown()
-                                    down.consume()
-                                    var fraction =
-                                        (down.position.x / size.width).coerceIn(0f, 1f)
-                                    scrubFraction = fraction
-                                    seekToFraction(fraction)
-                                    var lastSeekMs = System.currentTimeMillis()
-                                    var released = false
-                                    while (!released) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes
-                                            .firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            released = true
-                                        } else {
-                                            fraction = (change.position.x / size.width)
-                                                .coerceIn(0f, 1f)
-                                            scrubFraction = fraction
-                                            val nowMs = System.currentTimeMillis()
-                                            if (nowMs - lastSeekMs >= 120L) {
-                                                seekToFraction(fraction)
-                                                lastSeekMs = nowMs
-                                            }
-                                        }
-                                        change.consume()
-                                    }
-                                    seekToFraction(fraction)
-                                    scrubFraction = null
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.35f))
-                    )
-                    Box(
-                        modifier = Modifier.fillMaxWidth(progressFraction).height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .offset(x = (maxWidth - 12.dp) * progressFraction)
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                    )
-                }
-                Text(
-                    formatPlayerTime(rangeMs),
-                    color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp
-                )
-                Box(
-                    modifier = Modifier.size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() }
-                        ) { muted = !muted },
-                    contentAlignment = Alignment.Center
-                ) {
-                    SpeakerIcon(Color.White, muted, Modifier.size(20.dp))
                 }
             }
         }

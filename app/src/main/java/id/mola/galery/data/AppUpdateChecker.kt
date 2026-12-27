@@ -81,7 +81,7 @@ object AppUpdateChecker {
                     context.packageManager.getPackageInfo(context.packageName, 0)
                 }.getOrNull()
                 val currentVersion = packageInfo?.versionName
-                    ?.takeIf { it.isNotBlank() } ?: "1.3"
+                    ?.takeIf { it.isNotBlank() } ?: "1.4"
                 val preferences = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
                 val lastSeenVersion = preferences.getString(LAST_SEEN_VERSION_KEY, null)
                 val updatedInstall = packageInfo != null &&

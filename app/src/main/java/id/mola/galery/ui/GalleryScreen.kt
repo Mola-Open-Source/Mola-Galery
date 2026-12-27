@@ -7132,7 +7132,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))
                     OptionalModelRow(
                         pack = SmoothMotionModel,
-                        name = "Mola Smooth Motion Feature",
+                        name = "Mola Smotion Feature",
                         onConfirm = { resetConfirm = it }
                     )
                     Box(modifier = Modifier.fillMaxWidth().padding(start = 18.dp).height(MolaGlass.borderWidth).background(AppTheme.overlay.copy(alpha = 0.12f)))

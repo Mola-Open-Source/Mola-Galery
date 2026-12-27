@@ -6,7 +6,7 @@
 
 <div align="center">
 
-  [![Version](https://img.shields.io/badge/version-1.3-blue.svg)](app/build.gradle.kts)
+  [![Version](https://img.shields.io/badge/version-1.4-blue.svg)](app/build.gradle.kts)
   [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
   [![Platform](https://img.shields.io/badge/platform-Android-orange.svg)](#requirements)
 
@@ -87,7 +87,7 @@ Video editing has five tabs:
 - **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time.
 - **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live on the video.
 - **Crop** — pick a shape such as 1:1, 4:3, or 16:9, straighten, fix perspective, flip, or rotate.
-- **AI** — Stabilize and Smooth Motion, explained below. They work together with trim, adjust, filters, and crop.
+- **AI** — Stabilize and Smotion, explained below. They work together with trim, adjust, filters, and crop.
 
 The video preview has a player bar with play/pause, a seek bar you can drag, the time, and a speaker button to mute or unmute. Tap Done to export the edited video as a new copy with its sound.
 
@@ -96,7 +96,7 @@ Optional AI help runs on your phone:
 - **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
 - **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly.
-- **Smooth Motion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
+- **Smotion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
 
 AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings, or turn on a Mola Lighter switch there to use built-in processing without downloading that feature model.
 
@@ -161,7 +161,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
   - **Mola Indexing Feature** (about 34 MB) — helps Mola recognize people, pets, and good-looking photos for People & Pets, Featured Photos, Wallpaper Suggestions, duplicates, and text search. Recognition does not start until this is downloaded, unless Mola Lighter Index is on. Each recognition step is remembered separately, so if one step is improved in an update, only that step runs again instead of recognizing your whole library from the start.
   - **Mola Enhance Feature** — Light (about 1 MB), Balanced (about 2 MB), or Smart (about 4 MB) for clearer, bigger photos. Bigger sizes are smarter but heavier.
   - **Mola Stabilizer Feature** — Light (about 3 MB), Balanced (about 8 MB), or Smart (about 16 MB) for steadier videos.
-  - **Mola Smooth Motion Feature** (about 23 MB) — repairs choppy videos and exports them at a steady 60 frames per second.
+  - **Mola Smotion Feature** (about 23 MB) — repairs choppy videos and exports them at a steady 60 frames per second.
   - **Mola Eraser Feature** — Light (about 30 MB), Balanced (about 106 MB), Smart (about 170 MB), or Ultra (about 185 MB) for removing objects from photos.
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
 - **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so hidden or deleted files are locked with your code and this phone. Turning it on also encrypts files that are already in Hidden and Recently Deleted. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
@@ -226,7 +226,7 @@ Very fast scrolling on a weaker phone can make some thumbnails appear a moment l
 ## Credits
 
 - Liquid glass: [Kyant0](https://github.com/Kyant0/AndroidLiquidGlass) (Apache-2.0)
-- Smooth Motion: [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) (MIT)
+- Smotion: [Practical-RIFE](https://github.com/hzwer/Practical-RIFE) (MIT)
 
 ---
 

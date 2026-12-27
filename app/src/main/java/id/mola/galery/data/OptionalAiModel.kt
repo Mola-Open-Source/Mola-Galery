@@ -660,7 +660,7 @@ object SmoothMotionModel : OptionalModelPack(
     packKey = "smooth-motion",
     dirName = "smooth-motion",
     baseUrl = "",
-    displayName = "Mola Smooth Motion Feature",
+    displayName = "Mola Smotion Feature",
     notificationId = MolaNotifications.SMOOTH_MOTION_DOWNLOAD_ID,
     showCompute = false,
     tiers = mapOf(
