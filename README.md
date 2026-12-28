@@ -84,7 +84,7 @@ You can undo and redo changes, copy the edits from one photo and paste them onto
 
 Video editing has five tabs:
 
-- **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time.
+- **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time. Trimming by itself copies the original video stream, so HDR and quality stay unchanged.
 - **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live on the video.
 - **Crop** — pick a shape such as 1:1, 4:3, or 16:9, straighten, fix perspective, flip, or rotate.
 - **AI** — Stabilize and Smotion, explained below. They work together with trim, adjust, filters, and crop.
@@ -95,8 +95,8 @@ Optional AI help runs on your phone:
 
 - **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after. Edited, enhanced, and erased photos keep Ultra HDR, EXIF, and color profile information from the original when the original has them.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
-- **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly.
-- **Smotion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
+- **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly. HDR10 and HLG videos stay HDR when stabilized or edited. Dolby Vision Profile 8.4 videos stay Dolby Vision when the phone has a Dolby Vision encoder; otherwise Mola tries to carry the original Dolby Vision metadata into the result.
+- **Smotion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. HDR and Dolby Vision Profile 8.4 videos stay HDR, and stay Dolby Vision when the phone has a Dolby Vision encoder. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
 
 AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings, or turn on a Mola Lighter switch there to use built-in processing without downloading that feature model.
 

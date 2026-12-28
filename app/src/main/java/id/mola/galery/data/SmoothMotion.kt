@@ -56,6 +56,9 @@ class MotionInterpolator(
     private val secondBuffer: FloatBuffer = directFloatBuffer(planeSize * 3)
     private val timestepBuffer: FloatBuffer = directFloatBuffer(1)
     private val outputBitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private val outputHdrBitmap: Bitmap =
+        Bitmap.createBitmap(width, height, Bitmap.Config.RGBA_F16)
+    private val hdrPixels = ShortArray(width * height * 4)
     private val outputPixels = IntArray(width * height)
     private var session: OrtSession = createSession(forcePlainCpu = false)
     private var plainCpu = false
@@ -63,13 +66,20 @@ class MotionInterpolator(
     fun interpolate(first: Bitmap, second: Bitmap, timestep: Float): Bitmap {
         require(first.width == width && first.height == height)
         require(second.width == width && second.height == height)
-        fillBuffer(first, firstBuffer)
-        fillBuffer(second, secondBuffer)
+        val hdr = first.config == Bitmap.Config.RGBA_F16 &&
+            second.config == Bitmap.Config.RGBA_F16
+        if (hdr) {
+            fillHdrBuffer(first, firstBuffer)
+            fillHdrBuffer(second, secondBuffer)
+        } else {
+            fillBuffer(first, firstBuffer)
+            fillBuffer(second, secondBuffer)
+        }
         timestepBuffer.clear()
         timestepBuffer.put(timestep.coerceIn(0f, 1f))
         timestepBuffer.rewind()
         return try {
-            runOnce()
+            runOnce(hdr)
         } catch (error: Throwable) {
             if (plainCpu || error is OutOfMemoryError) throw error
             plainCpu = true
@@ -78,7 +88,7 @@ class MotionInterpolator(
             firstBuffer.rewind()
             secondBuffer.rewind()
             timestepBuffer.rewind()
-            runOnce()
+            runOnce(hdr)
         }
     }
 
@@ -93,7 +103,7 @@ class MotionInterpolator(
         )
     }
 
-    private fun runOnce(): Bitmap {
+    private fun runOnce(hdr: Boolean): Bitmap {
         val shape = longArrayOf(1, 3, paddedHeight.toLong(), paddedWidth.toLong())
         val firstTensor = OnnxTensor.createTensor(environment, firstBuffer, shape)
         val secondTensor = OnnxTensor.createTensor(environment, secondBuffer, shape)
@@ -118,6 +128,7 @@ class MotionInterpolator(
                     throw OrtException("Smooth Motion model returned an incomplete frame")
                 }
                 var outputIndex = 0
+                var hdrIndex = 0
                 for (y in 0 until height) {
                     val rowOffset = y * paddedWidth
                     for (x in 0 until width) {
@@ -128,11 +139,26 @@ class MotionInterpolator(
                         if (!red.isFinite() || !green.isFinite() || !blue.isFinite()) {
                             throw OrtException("Smooth Motion model returned invalid pixels")
                         }
-                        outputPixels[outputIndex++] = (0xFF shl 24) or
-                            ((red * 255f).roundToInt().coerceIn(0, 255) shl 16) or
-                            ((green * 255f).roundToInt().coerceIn(0, 255) shl 8) or
-                            (blue * 255f).roundToInt().coerceIn(0, 255)
+                        if (hdr) {
+                            hdrPixels[hdrIndex++] = floatToHalf(red.coerceIn(0f, 1f))
+                            hdrPixels[hdrIndex++] = floatToHalf(green.coerceIn(0f, 1f))
+                            hdrPixels[hdrIndex++] = floatToHalf(blue.coerceIn(0f, 1f))
+                            hdrPixels[hdrIndex++] = floatToHalf(1f)
+                        } else {
+                            outputPixels[outputIndex++] = (0xFF shl 24) or
+                                ((red * 255f).roundToInt().coerceIn(0, 255) shl 16) or
+                                ((green * 255f).roundToInt().coerceIn(0, 255) shl 8) or
+                                (blue * 255f).roundToInt().coerceIn(0, 255)
+                        }
                     }
+                }
+                if (hdr) {
+                    val buffer = ByteBuffer.allocateDirect(hdrPixels.size * 2)
+                        .order(ByteOrder.nativeOrder())
+                    buffer.asShortBuffer().put(hdrPixels)
+                    buffer.rewind()
+                    outputHdrBitmap.copyPixelsFromBuffer(buffer)
+                    return outputHdrBitmap
                 }
                 outputBitmap.setPixels(outputPixels, 0, width, 0, 0, width, height)
                 return outputBitmap
@@ -147,6 +173,74 @@ class MotionInterpolator(
             secondBuffer.rewind()
             timestepBuffer.rewind()
         }
+    }
+
+
+    private fun fillHdrBuffer(bitmap: Bitmap, buffer: FloatBuffer) {
+        val bytes = ByteBuffer.allocateDirect(width * height * 8)
+            .order(ByteOrder.nativeOrder())
+        bitmap.copyPixelsToBuffer(bytes)
+        bytes.rewind()
+        val shorts = bytes.asShortBuffer()
+        buffer.clear()
+        for (channel in 0 until 3) {
+            for (y in 0 until paddedHeight) {
+                val sourceY = reflectIndex(y, height)
+                for (x in 0 until paddedWidth) {
+                    val sourceX = reflectIndex(x, width)
+                    val value = halfToFloat(
+                        shorts.get((sourceY * width + sourceX) * 4 + channel)
+                    )
+                    buffer.put(value.coerceIn(0f, 1f))
+                }
+            }
+        }
+        buffer.rewind()
+    }
+
+    private fun halfToFloat(half: Short): Float {
+        val bits = half.toInt() and 0xFFFF
+        val sign = (bits shr 15) and 1
+        val exponent = (bits shr 10) and 0x1F
+        val fraction = bits and 0x3FF
+        val value = when {
+            exponent == 0 -> fraction / 1024f * 0.00006097555f
+            exponent == 31 -> if (fraction == 0) Float.POSITIVE_INFINITY else Float.NaN
+            else -> (1f + fraction / 1024f) *
+                Math.pow(2.0, (exponent - 15).toDouble()).toFloat()
+        }
+        return if (sign == 1) -value else value
+    }
+
+    private fun floatToHalf(value: Float): Short {
+        if (value <= 0f) return 0
+        if (value >= 65504f) return 0x7BFF.toShort()
+        val bits = value.toRawBits()
+        val sign = (bits shr 16) and 0x8000
+        var exponent = ((bits shr 23) and 0xFF) - 112
+        var fraction = bits and 0x7FFFFF
+        if (exponent <= 0) {
+            if (exponent < -10) return sign.toShort()
+            fraction = fraction or 0x800000
+            val shift = 14 - exponent
+            var halfFraction = fraction shr shift
+            if ((fraction shr (shift - 1)) and 1 != 0 &&
+                (halfFraction and 1 != 0 || (fraction and ((1 shl (shift - 1)) - 1)) != 0)
+            ) {
+                halfFraction++
+            }
+            return (sign or halfFraction).toShort()
+        }
+        if (exponent >= 31) return (sign or 0x7C00).toShort()
+        if ((fraction and 0x1000) != 0 && (fraction and 0x1FFF) != 0x1000) {
+            fraction += 0x2000
+            if ((fraction and 0x800000) != 0) {
+                fraction = 0
+                exponent++
+                if (exponent >= 31) return (sign or 0x7C00).toShort()
+            }
+        }
+        return (sign or (exponent shl 10) or (fraction shr 13)).toShort()
     }
 
     private fun fillBuffer(bitmap: Bitmap, buffer: FloatBuffer) {
@@ -188,5 +282,6 @@ class MotionInterpolator(
     fun close() {
         runCatching { session.close() }
         if (!outputBitmap.isRecycled) outputBitmap.recycle()
+        if (!outputHdrBitmap.isRecycled) outputHdrBitmap.recycle()
     }
 }

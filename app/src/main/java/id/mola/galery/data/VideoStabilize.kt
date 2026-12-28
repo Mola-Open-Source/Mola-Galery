@@ -96,6 +96,14 @@ object VideoStabilize {
         val fps: Float
     )
 
+    private data class HdrVideoInfo(
+        val colorStandard: Int,
+        val colorTransfer: Int,
+        val colorRange: Int,
+        val hdrStaticInfo: ByteArray?,
+        val dolbyVision: Boolean = false
+    )
+
     private data class SourceFrameTime(
         val index: Int,
         val relativeUs: Long
@@ -238,15 +246,16 @@ object VideoStabilize {
     }
 
     private fun startEncoder(base: MediaFormat): Pair<MediaCodec, Surface> {
+        val mime = base.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_VIDEO_AVC
         var lastError: Throwable? = null
-        for (name in hardwareCodecNames(MediaFormat.MIMETYPE_VIDEO_AVC, true)) {
+        for (name in hardwareCodecNames(mime, true)) {
             for (rate in intArrayOf(Int.MAX_VALUE, 240, 0)) {
                 for (speedTuned in booleanArrayOf(true, false)) {
                     var codec: MediaCodec? = null
                     var surface: Surface? = null
                     try {
                         codec = if (name == null) {
-                            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                            MediaCodec.createEncoderByType(mime)
                         } else {
                             MediaCodec.createByCodecName(name)
                         }
@@ -258,7 +267,7 @@ object VideoStabilize {
                             )
                             runCatching {
                                 val range = codec.codecInfo
-                                    .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                                    .getCapabilitiesForType(mime)
                                     .encoderCapabilities.complexityRange
                                 format.setInteger(
                                     MediaFormat.KEY_COMPLEXITY,
@@ -387,6 +396,32 @@ object VideoStabilize {
                     "Trim the video to 3 minutes or less for Smooth Motion."
                 )
             }
+            if (isTrimOnly(options)) {
+                val output = File(
+                    context.cacheDir,
+                    "edited_${System.currentTimeMillis()}.mp4"
+                )
+                try {
+                    remuxTrim(context, uri, retriever, output, meta, plan, onProgress)
+                } catch (error: CancellationException) {
+                    runCatching { output.delete() }
+                    throw error
+                } catch (error: Throwable) {
+                    runCatching { output.delete() }
+                    if (error is IllegalStateException &&
+                        error.message == "Remux unsupported"
+                    ) {
+                        return export(
+                            context, uri,
+                            options.copy(sharpness = 0.0001f),
+                            onProgress
+                        )
+                    }
+                    throw error
+                }
+                onProgress(1f)
+                return output
+            }
             val analysisShare = when {
                 options.smoothMotion && options.stabilize -> 0.2f
                 options.stabilize -> 0.45f
@@ -448,6 +483,442 @@ object VideoStabilize {
             return output
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+
+    private fun isTrimOnly(options: VideoEditOptions): Boolean {
+        val identity = floatArrayOf(
+            1f, 0f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        return !options.stabilize && !options.smoothMotion &&
+            options.cropAspect == null && !options.flip &&
+            options.rotationDegrees == 0f && options.straightenDegrees == 0f &&
+            options.skewVertical == 0f && options.skewPerspective == 0f &&
+            options.sharpness == 0f && options.vignette == 0f && options.bokeh == 0f &&
+            options.colorMatrix.contentEquals(identity)
+    }
+
+    private fun hdrVideoInfo(context: Context, uri: Uri): HdrVideoInfo? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                var standard = if (format.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                    format.getInteger(MediaFormat.KEY_COLOR_STANDARD)
+                } else {
+                    0
+                }
+                var transfer = if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                    format.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                } else {
+                    0
+                }
+                if (standard == 0 || transfer == 0) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        if (standard == 0) {
+                            standard = retriever.extractMetadata(
+                                MediaMetadataRetriever.METADATA_KEY_COLOR_STANDARD
+                            )?.toIntOrNull() ?: 0
+                        }
+                        if (transfer == 0) {
+                            transfer = retriever.extractMetadata(
+                                MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER
+                            )?.toIntOrNull() ?: 0
+                        }
+                    } catch (error: Throwable) {
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+                val profile = if (format.containsKey(MediaFormat.KEY_PROFILE)) {
+                    format.getInteger(MediaFormat.KEY_PROFILE)
+                } else {
+                    0
+                }
+                val dolbyVision = mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION ||
+                    profile == MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                if (dolbyVision) {
+                    if (standard == 0) standard = MediaFormat.COLOR_STANDARD_BT2020
+                    if (transfer == 0) transfer = MediaFormat.COLOR_TRANSFER_HLG
+                }
+                if (standard != MediaFormat.COLOR_STANDARD_BT2020 ||
+                    (transfer != MediaFormat.COLOR_TRANSFER_ST2084 &&
+                        transfer != MediaFormat.COLOR_TRANSFER_HLG)
+                ) {
+                    return null
+                }
+                val range = if (format.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+                    format.getInteger(MediaFormat.KEY_COLOR_RANGE)
+                } else {
+                    MediaFormat.COLOR_RANGE_LIMITED
+                }
+                val staticInfo = if (format.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {
+                    format.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO)?.let { buffer ->
+                        val copy = ByteArray(buffer.remaining())
+                        buffer.get(copy)
+                        copy
+                    }
+                } else {
+                    null
+                }
+                return HdrVideoInfo(standard, transfer, range, staticInfo, dolbyVision)
+            }
+            return null
+        } catch (error: Throwable) {
+            return null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+
+    private fun dolbyVisionLevel(width: Int, height: Int, fps: Float): Int {
+        val maxSide = max(width, height)
+        return when {
+            maxSide >= 7680 -> if (fps <= 30f) {
+                MediaCodecInfo.CodecProfileLevel.DolbyVisionLevel8k30
+            } else {
+                MediaCodecInfo.CodecProfileLevel.DolbyVisionLevel8k60
+            }
+            maxSide >= 3840 -> when {
+                fps <= 24f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd24
+                fps <= 30f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd30
+                fps <= 48f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd48
+                fps <= 60f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd60
+                else -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd120
+            }
+            fps <= 24f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd24
+            fps <= 30f -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd30
+            else -> MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd60
+        }
+    }
+
+    private fun extractDolbyVisionRpus(
+        context: Context,
+        uri: Uri,
+        trimStartMs: Long,
+        trimEndMs: Long
+    ): List<ByteArray> {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            var selected = false
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    extractor.selectTrack(index)
+                    selected = true
+                    break
+                }
+            }
+            if (!selected) return emptyList()
+            val trimStartUs = trimStartMs * 1000L
+            val trimEndUs = trimEndMs * 1000L
+            if (trimStartUs > 0L) {
+                extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            val buffer = ByteBuffer.allocate(16 * 1024 * 1024)
+            val found = mutableListOf<Pair<Long, ByteArray>>()
+            while (true) {
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs < 0L || sampleTimeUs > trimEndUs) break
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                if (sampleTimeUs >= trimStartUs) {
+                    var offset = 0
+                    while (offset + 6 <= size) {
+                        val nalSize = ((buffer.get(offset).toInt() and 0xFF) shl 24) or
+                            ((buffer.get(offset + 1).toInt() and 0xFF) shl 16) or
+                            ((buffer.get(offset + 2).toInt() and 0xFF) shl 8) or
+                            (buffer.get(offset + 3).toInt() and 0xFF)
+                        if (nalSize <= 0 || offset + 4 + nalSize > size) break
+                        val nalType = (buffer.get(offset + 4).toInt() shr 1) and 0x3F
+                        if (nalType == 62) {
+                            val rpu = ByteArray(4 + nalSize)
+                            buffer.position(offset)
+                            buffer.get(rpu)
+                            found.add(sampleTimeUs to rpu)
+                        }
+                        offset += 4 + nalSize
+                    }
+                }
+                extractor.advance()
+            }
+            return found.sortedBy { it.first }.map { it.second }
+        } catch (error: Throwable) {
+            return emptyList()
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun injectDolbyVisionRpu(
+        context: Context,
+        sourceUri: Uri,
+        output: File,
+        retriever: MediaMetadataRetriever,
+        width: Int,
+        height: Int,
+        fps: Float,
+        trimStartMs: Long,
+        trimEndMs: Long
+    ): Boolean {
+        val rpus = extractDolbyVisionRpus(context, sourceUri, trimStartMs, trimEndMs)
+        if (rpus.isEmpty()) return false
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        val injected = File(output.parentFile, output.name + ".dv.mp4")
+        try {
+            extractor.setDataSource(output.absolutePath)
+            val selected = mutableListOf<Pair<Int, MediaFormat>>()
+            var videoIndex = -1
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && videoIndex < 0) {
+                    videoIndex = index
+                    val dvFormat = MediaFormat(format).apply {
+                        setString(
+                            MediaFormat.KEY_MIME,
+                            MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION
+                        )
+                        setInteger(
+                            MediaFormat.KEY_PROFILE,
+                            MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                        )
+                        setInteger(
+                            MediaFormat.KEY_LEVEL,
+                            dolbyVisionLevel(width, height, fps)
+                        )
+                        setInteger(
+                            MediaFormat.KEY_COLOR_STANDARD,
+                            MediaFormat.COLOR_STANDARD_BT2020
+                        )
+                        setInteger(
+                            MediaFormat.KEY_COLOR_TRANSFER,
+                            MediaFormat.COLOR_TRANSFER_HLG
+                        )
+                        setInteger(
+                            MediaFormat.KEY_COLOR_RANGE,
+                            MediaFormat.COLOR_RANGE_LIMITED
+                        )
+                    }
+                    selected.add(index to dvFormat)
+                } else if (mime.startsWith("audio/")) {
+                    selected.add(index to format)
+                }
+            }
+            if (videoIndex < 0) return false
+            muxer = MediaMuxer(
+                injected.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            )
+            applyLocation(muxer, retriever)
+            val trackMap = mutableMapOf<Int, Int>()
+            for ((sourceIndex, format) in selected) {
+                extractor.selectTrack(sourceIndex)
+                trackMap[sourceIndex] = muxer.addTrack(format)
+            }
+            muxer.start()
+            val buffer = ByteBuffer.allocate(20 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var videoFrame = 0
+            while (true) {
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs < 0L) break
+                val sourceIndex = extractor.sampleTrackIndex
+                val outputTrack = trackMap[sourceIndex]
+                if (outputTrack == null) {
+                    extractor.advance()
+                    continue
+                }
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                var outputSize = size
+                if (sourceIndex == videoIndex && videoFrame < rpus.size) {
+                    val rpu = rpus[videoFrame]
+                    if (size + rpu.size <= buffer.capacity()) {
+                        buffer.position(size)
+                        buffer.put(rpu)
+                        outputSize = size + rpu.size
+                    }
+                    videoFrame++
+                }
+                info.offset = 0
+                info.size = outputSize
+                info.presentationTimeUs = sampleTimeUs
+                info.flags = if (
+                    extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                ) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                buffer.position(0)
+                buffer.limit(outputSize)
+                muxer.writeSampleData(outputTrack, buffer, info)
+                extractor.advance()
+            }
+            muxer.stop()
+            muxer.release()
+            muxer = null
+            extractor.release()
+            if (videoFrame == 0 || !injected.isFile || injected.length() == 0L) {
+                runCatching { injected.delete() }
+                return false
+            }
+            val backup = File(output.parentFile, output.name + ".hlg.mp4")
+            runCatching { backup.delete() }
+            if (!output.renameTo(backup)) {
+                runCatching { injected.delete() }
+                return false
+            }
+            if (!injected.renameTo(output)) {
+                runCatching { backup.renameTo(output) }
+                runCatching { injected.delete() }
+                return false
+            }
+            runCatching { backup.delete() }
+            return true
+        } catch (error: Throwable) {
+            runCatching { injected.delete() }
+            return false
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun applyLocation(muxer: MediaMuxer, retriever: MediaMetadataRetriever) {
+        val location = retriever.extractMetadata(
+            MediaMetadataRetriever.METADATA_KEY_LOCATION
+        ) ?: return
+        val match = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""")
+            .find(location) ?: return
+        val latitude = match.groupValues[1].toFloatOrNull() ?: return
+        val longitude = match.groupValues[2].toFloatOrNull() ?: return
+        runCatching { muxer.setLocation(latitude, longitude) }
+    }
+
+    private suspend fun remuxTrim(
+        context: Context,
+        uri: Uri,
+        retriever: MediaMetadataRetriever,
+        output: File,
+        meta: VideoMeta,
+        plan: TrimPlan,
+        onProgress: (Float) -> Unit
+    ) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(context, uri, null)
+            val selected = mutableListOf<Pair<Int, MediaFormat>>()
+            var videoSourceIndex = -1
+            for (index in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && videoSourceIndex < 0) {
+                    videoSourceIndex = index
+                    selected.add(index to format)
+                } else if (mime.startsWith("audio/") &&
+                    selected.none { it.second.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                ) {
+                    selected.add(index to format)
+                }
+            }
+            if (videoSourceIndex < 0) throw IllegalStateException("Remux unsupported")
+            muxer = try {
+                MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            } catch (error: Throwable) {
+                throw IllegalStateException("Remux unsupported")
+            }
+            val trackMap = mutableMapOf<Int, Int>()
+            try {
+                for ((sourceIndex, format) in selected) {
+                    extractor.selectTrack(sourceIndex)
+                    trackMap[sourceIndex] = muxer.addTrack(format)
+                }
+            } catch (error: Throwable) {
+                throw IllegalStateException("Remux unsupported")
+            }
+            if (meta.rotation == 90 || meta.rotation == 180 || meta.rotation == 270) {
+                runCatching { muxer.setOrientationHint(meta.rotation) }
+            }
+            applyLocation(muxer, retriever)
+            muxer.start()
+            val trimStartUs = plan.trimStartMs * 1000L
+            val trimEndUs = plan.trimEndMs * 1000L
+            if (trimStartUs > 0L) {
+                extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            val maxInput = selected.maxOf { (_, format) ->
+                if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                    format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                } else {
+                    0
+                }
+            }.coerceIn(1024 * 1024, 16 * 1024 * 1024)
+            val buffer = ByteBuffer.allocate(maxInput)
+            val info = MediaCodec.BufferInfo()
+            var firstVideoUs = -1L
+            var samples = 0
+            var lastProgress = -1f
+            while (true) {
+                if (++samples % 32 == 0) currentCoroutineContext().ensureActive()
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs < 0L || sampleTimeUs > trimEndUs) break
+                val sourceIndex = extractor.sampleTrackIndex
+                val outputTrack = trackMap[sourceIndex]
+                if (outputTrack == null) {
+                    extractor.advance()
+                    continue
+                }
+                if (firstVideoUs < 0L && sourceIndex != videoSourceIndex) {
+                    extractor.advance()
+                    continue
+                }
+                if (firstVideoUs < 0L) firstVideoUs = sampleTimeUs
+                val size = extractor.readSampleData(buffer, 0)
+                if (size < 0) break
+                info.offset = 0
+                info.size = size
+                info.presentationTimeUs = max(0L, sampleTimeUs - firstVideoUs)
+                info.flags = if (
+                    extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                ) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                try {
+                    muxer.writeSampleData(outputTrack, buffer, info)
+                } catch (error: Throwable) {
+                    throw IllegalStateException("Remux unsupported")
+                }
+                val progress = ((sampleTimeUs - trimStartUs).toFloat() /
+                    max(1L, trimEndUs - trimStartUs)).coerceIn(0f, 1f)
+                if (progress - lastProgress >= 0.01f) {
+                    lastProgress = progress
+                    onProgress(progress)
+                }
+                extractor.advance()
+            }
+            if (firstVideoUs < 0L) throw IllegalStateException("Remux unsupported")
+            muxer.stop()
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
         }
     }
 
@@ -1239,19 +1710,74 @@ object VideoStabilize {
         val outWidth = max(2, baseWidth - baseWidth % 2)
         val outHeight = max(2, baseHeight - baseHeight % 2)
         val zoom = if (options.stabilize) ZOOM else 1f
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight)
-        val bitrate = (outWidth.toLong() * outHeight * fps * 0.12f)
-            .roundToInt().coerceIn(2_000_000, 32_000_000)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt())
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-        format.setInteger(
-            MediaFormat.KEY_COLOR_FORMAT,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-        )
-        val (encoder, inputSurface) = startEncoder(format)
+        val hdrInfo = hdrVideoInfo(context, uri)
+        val bitrate = (outWidth.toLong() * outHeight * fps *
+            if (hdrInfo != null) 0.10f else 0.12f)
+            .roundToInt().coerceIn(2_000_000, 48_000_000)
+        fun encoderFormat(mime: String): MediaFormat {
+            val format = MediaFormat.createVideoFormat(mime, outWidth, outHeight)
+            if (hdrInfo != null) {
+                if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
+                    format.setInteger(
+                        MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                    )
+                    format.setInteger(
+                        MediaFormat.KEY_LEVEL,
+                        dolbyVisionLevel(outWidth, outHeight, fps)
+                    )
+                    format.setInteger(
+                        MediaFormat.KEY_COLOR_RANGE,
+                        MediaFormat.COLOR_RANGE_LIMITED
+                    )
+                } else {
+                    format.setInteger(
+                        MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+                    )
+                    format.setInteger(MediaFormat.KEY_COLOR_RANGE, hdrInfo.colorRange)
+                    hdrInfo.hdrStaticInfo?.let { staticInfo ->
+                        format.setByteBuffer(
+                            MediaFormat.KEY_HDR_STATIC_INFO,
+                            ByteBuffer.wrap(staticInfo)
+                        )
+                    }
+                }
+                format.setInteger(MediaFormat.KEY_COLOR_STANDARD, hdrInfo.colorStandard)
+                format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, hdrInfo.colorTransfer)
+            }
+            format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps.roundToInt())
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+            )
+            return format
+        }
+        var dolbyVisionRpuFallback = false
+        val (encoder, inputSurface) = if (
+            hdrInfo?.dolbyVision == true &&
+            hdrInfo.colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
+        ) {
+            try {
+                startEncoder(
+                    encoderFormat(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION)
+                )
+            } catch (error: Throwable) {
+                dolbyVisionRpuFallback = true
+                startEncoder(encoderFormat(MediaFormat.MIMETYPE_VIDEO_HEVC))
+            }
+        } else {
+            startEncoder(
+                encoderFormat(
+                    if (hdrInfo != null) MediaFormat.MIMETYPE_VIDEO_HEVC
+                    else MediaFormat.MIMETYPE_VIDEO_AVC
+                )
+            )
+        }
         val drainStop = AtomicBoolean(false)
         val drainEndSignalledAtMs = AtomicLong(0L)
         val drainError = AtomicReference<Throwable?>(null)
@@ -1260,6 +1786,7 @@ object VideoStabilize {
         var audioExtractor: MediaExtractor? = null
         try {
             muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            applyLocation(muxer, retriever)
             var videoTrack = -1
             var audioTrack = -1
             var muxerStarted = false
@@ -1322,6 +1849,7 @@ object VideoStabilize {
                 renderedFrames = renderGpuFrames(
                     context, uri, inputSurface, outWidth, outHeight, rotation,
                     fps, frameCount, corrections, options, trimStartMs, trimEndMs, zoom,
+                    hdrInfo?.colorTransfer ?: 0,
                     onRendered = { renderedFrames = it },
                     onProgress = onProgress
                 )
@@ -1329,6 +1857,9 @@ object VideoStabilize {
                 throw error
             } catch (error: Throwable) {
                 if (renderedFrames > 0) throw error
+            }
+            if (renderedFrames == 0 && hdrInfo != null) {
+                throw IllegalStateException("HDR video render failed")
             }
             if (renderedFrames == 0) {
                 val renderer = SurfaceRenderer(inputSurface, outWidth, outHeight, width, height, options)
@@ -1391,6 +1922,14 @@ object VideoStabilize {
             runCatching { muxer?.stop() }
             runCatching { muxer?.release() }
             runCatching { audioExtractor?.release() }
+        }
+        if (dolbyVisionRpuFallback) {
+            runCatching {
+                injectDolbyVisionRpu(
+                    context, uri, output, retriever,
+                    outWidth, outHeight, fps, trimStartMs, trimEndMs
+                )
+            }
         }
     }
 
@@ -1569,23 +2108,72 @@ object VideoStabilize {
         if (sourceTimes.size < 2) {
             throw IllegalStateException("Could not read frames from this video")
         }
-        val format = MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC,
-            outWidth,
-            outHeight
-        )
-        val bitrate = (outWidth.toLong() * outHeight * 60L * 0.12f)
+        val hdrInfo = hdrVideoInfo(context, uri)
+        val bitrate = (outWidth.toLong() * outHeight * 60L *
+            if (hdrInfo != null) 0.10f else 0.12f)
             .roundToInt().coerceIn(2_000_000, 48_000_000)
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-        format.setInteger(
-            MediaFormat.KEY_COLOR_FORMAT,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
-        )
-        val (encoder, inputSurface) = startEncoder(format)
+        fun encoderFormat(mime: String): MediaFormat {
+            val format = MediaFormat.createVideoFormat(mime, outWidth, outHeight)
+            if (hdrInfo != null) {
+                if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
+                    format.setInteger(
+                        MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt
+                    )
+                    format.setInteger(
+                        MediaFormat.KEY_LEVEL,
+                        dolbyVisionLevel(outWidth, outHeight, 60f)
+                    )
+                    format.setInteger(
+                        MediaFormat.KEY_COLOR_RANGE,
+                        MediaFormat.COLOR_RANGE_LIMITED
+                    )
+                } else {
+                    format.setInteger(
+                        MediaFormat.KEY_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+                    )
+                    format.setInteger(MediaFormat.KEY_COLOR_RANGE, hdrInfo.colorRange)
+                    hdrInfo.hdrStaticInfo?.let { staticInfo ->
+                        format.setByteBuffer(
+                            MediaFormat.KEY_HDR_STATIC_INFO,
+                            ByteBuffer.wrap(staticInfo)
+                        )
+                    }
+                }
+                format.setInteger(MediaFormat.KEY_COLOR_STANDARD, hdrInfo.colorStandard)
+                format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, hdrInfo.colorTransfer)
+            }
+            format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 4)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+            )
+            return format
+        }
+        val (encoder, inputSurface) = if (
+            hdrInfo?.dolbyVision == true &&
+            hdrInfo.colorTransfer == MediaFormat.COLOR_TRANSFER_HLG
+        ) {
+            try {
+                startEncoder(
+                    encoderFormat(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION)
+                )
+            } catch (error: Throwable) {
+                startEncoder(encoderFormat(MediaFormat.MIMETYPE_VIDEO_HEVC))
+            }
+        } else {
+            startEncoder(
+                encoderFormat(
+                    if (hdrInfo != null) MediaFormat.MIMETYPE_VIDEO_HEVC
+                    else MediaFormat.MIMETYPE_VIDEO_AVC
+                )
+            )
+        }
         val drainStop = AtomicBoolean(false)
         val drainEndSignalledAtMs = AtomicLong(0L)
         val drainError = AtomicReference<Throwable?>(null)
@@ -1597,6 +2185,8 @@ object VideoStabilize {
         var audioExtractor: MediaExtractor? = null
         var renderer: SurfaceRenderer? = null
         var interpolator: MotionInterpolator? = null
+        var hdrDecoder: HdrP010FrameDecoder? = null
+        var hdrDecoderFailed = false
         val frameCache = mutableMapOf<Int, Bitmap>()
         var previousBitmap: Bitmap? = null
         var nextBitmap: Bitmap? = null
@@ -1605,6 +2195,7 @@ object VideoStabilize {
                 output.absolutePath,
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
             )
+            applyLocation(muxer, retriever)
             audioExtractor = MediaExtractor()
             audioExtractor.setDataSource(context, uri, null)
             var audioFormat: MediaFormat? = null
@@ -1685,6 +2276,47 @@ object VideoStabilize {
                 return scaled
             }
             fun claimFrame(source: SourceFrameTime): Bitmap? {
+                if (hdrInfo != null) {
+                    val absoluteUs = plan.trimStartMs * 1000L + source.relativeUs
+                    if (!hdrDecoderFailed) {
+                        val decoder = hdrDecoder ?: try {
+                            HdrP010FrameDecoder(
+                                context, uri, processWidth, processHeight,
+                                meta.rotation, plan.trimStartMs, plan.trimEndMs
+                            ).also { hdrDecoder = it }
+                        } catch (error: Throwable) {
+                            hdrDecoderFailed = true
+                            null
+                        }
+                        val decoded = decoder?.let {
+                            runCatching { it.frameAt(absoluteUs) }.getOrNull()
+                        }
+                        if (decoded != null) return decoded
+                        if (decoder != null) {
+                            hdrDecoderFailed = true
+                            runCatching { decoder.release() }
+                            hdrDecoder = null
+                        }
+                    }
+                    val params = MediaMetadataRetriever.BitmapParams().apply {
+                        preferredConfig = Bitmap.Config.RGBA_F16
+                    }
+                    val frame = runCatching {
+                        retriever.getFrameAtTime(
+                            absoluteUs.coerceAtLeast(0L),
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                            params
+                        )
+                    }.getOrNull() ?: return null
+                    val hdrFrame = if (frame.config == Bitmap.Config.RGBA_F16) {
+                        frame
+                    } else {
+                        val converted = frame.copy(Bitmap.Config.RGBA_F16, false)
+                        if (!frame.isRecycled) frame.recycle()
+                        converted
+                    }
+                    return scaleFrame(hdrFrame)
+                }
                 if (source.index !in frameCache) {
                     frameCache.values.forEach { frame ->
                         if (!frame.isRecycled) frame.recycle()
@@ -1715,7 +2347,8 @@ object VideoStabilize {
                 outHeight,
                 meta.width,
                 meta.height,
-                options
+                options,
+                hdrInfo?.colorTransfer ?: 0
             )
             var position = 0
             previousBitmap = claimFrame(sourceTimes[0])
@@ -1888,6 +2521,7 @@ object VideoStabilize {
                 if (!frame.isRecycled) frame.recycle()
             }
             runCatching { interpolator?.close() }
+            runCatching { hdrDecoder?.release() }
             runCatching { renderer?.release() }
             drainStop.set(true)
             runCatching { drainThread?.join(2000) }
@@ -1914,6 +2548,7 @@ object VideoStabilize {
         trimStartMs: Long,
         trimEndMs: Long,
         zoom: Float,
+        hdrTransfer: Int,
         onRendered: (Int) -> Unit,
         onProgress: (Float) -> Unit
     ): Int {
@@ -1941,7 +2576,8 @@ object VideoStabilize {
             val sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
             val sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
             renderer = GpuRenderer(
-                inputSurface, outWidth, outHeight, sourceWidth, sourceHeight, rotation, options
+                inputSurface, outWidth, outHeight, sourceWidth, sourceHeight,
+                rotation, options, hdrTransfer
             )
             decoder = startDecoder(format, mime, renderer.decoderSurface)
             val trimStartUs = trimStartMs * 1000L
@@ -2231,7 +2867,7 @@ private fun videoEditFragmentShader(external: Boolean): String {
     val extension = if (external) "#extension GL_OES_EGL_image_external : require\n" else ""
     val sampler = if (external) "samplerExternalOES" else "sampler2D"
     return extension +
-        "precision mediump float; varying vec2 vTexCoord; varying vec2 vPos;" +
+        "precision highp float; varying vec2 vTexCoord; varying vec2 vPos;" +
         "uniform $sampler uTexture;" +
         "uniform mat4 uColorMatrix; uniform vec4 uColorOffset;" +
         "uniform vec2 uTexel; uniform float uSharpness;" +
@@ -2264,13 +2900,258 @@ private fun videoEditFragmentShader(external: Boolean): String {
         "gl_FragColor = vec4(clamp(color, 0.0, 1.0), base.a); }"
 }
 
+
+private class HdrP010FrameDecoder(
+    context: Context,
+    uri: Uri,
+    private val outputWidth: Int,
+    private val outputHeight: Int,
+    private val rotation: Int,
+    trimStartMs: Long,
+    private val trimEndMs: Long
+) {
+    private val extractor = MediaExtractor()
+    private val decoder: MediaCodec
+    private var inputDone = false
+    private var outputDone = false
+    private var latest: Bitmap? = null
+    private var latestPtsUs = Long.MIN_VALUE
+
+    init {
+        extractor.setDataSource(context, uri, null)
+        var format: MediaFormat? = null
+        for (index in 0 until extractor.trackCount) {
+            val trackFormat = extractor.getTrackFormat(index)
+            val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("video/")) {
+                extractor.selectTrack(index)
+                format = trackFormat
+                break
+            }
+        }
+        val sourceFormat = format ?: throw IllegalStateException("No video track")
+        val mime = sourceFormat.getString(MediaFormat.KEY_MIME)
+            ?: throw IllegalStateException("No video mime")
+        val decodeMime = if (mime == MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION) {
+            MediaFormat.MIMETYPE_VIDEO_HEVC
+        } else {
+            mime
+        }
+        val decodeFormat = MediaFormat(sourceFormat).apply {
+            setString(MediaFormat.KEY_MIME, decodeMime)
+            setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUVP010
+            )
+        }
+        decoder = MediaCodec.createDecoderByType(decodeMime)
+        decoder.configure(decodeFormat, null, null, 0)
+        decoder.start()
+        val trimStartUs = trimStartMs * 1000L
+        if (trimStartUs > 0L) {
+            extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        }
+    }
+
+    fun frameAt(targetUs: Long): Bitmap? {
+        if (latest != null && latestPtsUs >= targetUs) {
+            val result = latest
+            latest = null
+            return result
+        }
+        val info = MediaCodec.BufferInfo()
+        var guard = 0
+        while (!outputDone && guard++ < 20000) {
+            feedInput()
+            val index = decoder.dequeueOutputBuffer(info, 10_000)
+            if (index >= 0) {
+                val ptsUs = info.presentationTimeUs
+                val image = runCatching { decoder.getOutputImage(index) }.getOrNull()
+                if (image != null && ptsUs >= targetUs - 20_000L) {
+                    val converted = convert(image)
+                    if (converted != null) {
+                        latest?.let { frame ->
+                            if (!frame.isRecycled) frame.recycle()
+                        }
+                        latest = converted
+                        latestPtsUs = ptsUs
+                    }
+                }
+                runCatching { image?.close() }
+                decoder.releaseOutputBuffer(index, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    outputDone = true
+                }
+                if (latest != null && latestPtsUs >= targetUs) break
+            } else if (inputDone && index == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                break
+            }
+        }
+        val result = latest
+        latest = null
+        return result
+    }
+
+    private fun feedInput() {
+        if (inputDone) return
+        val index = decoder.dequeueInputBuffer(0)
+        if (index < 0) return
+        val buffer = decoder.getInputBuffer(index)
+        val sampleTimeUs = extractor.sampleTime
+        val size = if (buffer == null || sampleTimeUs < 0L ||
+            sampleTimeUs > trimEndMs * 1000L
+        ) {
+            -1
+        } else {
+            extractor.readSampleData(buffer, 0)
+        }
+        if (size < 0) {
+            decoder.queueInputBuffer(
+                index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+            )
+            inputDone = true
+        } else {
+            decoder.queueInputBuffer(index, 0, size, sampleTimeUs, 0)
+            extractor.advance()
+        }
+    }
+
+    private fun convert(image: android.media.Image): Bitmap? {
+        if (image.planes.size < 2) return null
+        val yPlane = image.planes[0]
+        val uvPlane = image.planes[1]
+        val codedWidth = image.width
+        val codedHeight = image.height
+        val shorts = ShortArray(outputWidth * outputHeight * 4)
+        var out = 0
+        for (y in 0 until outputHeight) {
+            for (x in 0 until outputWidth) {
+                val displayX = (x + 0.5f) / outputWidth
+                val displayY = (y + 0.5f) / outputHeight
+                val source = when (rotation) {
+                    90 -> displayY to 1f - displayX
+                    180 -> 1f - displayX to 1f - displayY
+                    270 -> 1f - displayY to displayX
+                    else -> displayX to displayY
+                }
+                val sourceX = (source.first * codedWidth - 0.5f)
+                    .coerceIn(0f, (codedWidth - 1).toFloat())
+                val sourceY = (source.second * codedHeight - 0.5f)
+                    .coerceIn(0f, (codedHeight - 1).toFloat())
+                val yValue = samplePlane(
+                    yPlane, sourceX, sourceY, codedWidth, codedHeight, 0
+                )
+                val uValue = samplePlane(
+                    uvPlane, sourceX / 2f, sourceY / 2f,
+                    codedWidth / 2, codedHeight / 2, 0
+                )
+                val vValue = samplePlane(
+                    uvPlane, sourceX / 2f, sourceY / 2f,
+                    codedWidth / 2, codedHeight / 2, 1
+                )
+                val luma = (yValue - 64f) / 876f
+                val cb = (uValue - 512f) / 896f
+                val cr = (vValue - 512f) / 896f
+                val red = (luma + 1.4746f * cr).coerceIn(0f, 1f)
+                val green = (luma - 0.16455f * cb - 0.57135f * cr)
+                    .coerceIn(0f, 1f)
+                val blue = (luma + 1.8814f * cb).coerceIn(0f, 1f)
+                shorts[out++] = floatToHalfBits(red)
+                shorts[out++] = floatToHalfBits(green)
+                shorts[out++] = floatToHalfBits(blue)
+                shorts[out++] = floatToHalfBits(1f)
+            }
+        }
+        val bitmap = Bitmap.createBitmap(
+            outputWidth, outputHeight, Bitmap.Config.RGBA_F16
+        )
+        val buffer = ByteBuffer.allocateDirect(shorts.size * 2)
+            .order(ByteOrder.nativeOrder())
+        buffer.asShortBuffer().put(shorts)
+        buffer.rewind()
+        bitmap.copyPixelsFromBuffer(buffer)
+        return bitmap
+    }
+
+    private fun samplePlane(
+        plane: android.media.Image.Plane,
+        x: Float,
+        y: Float,
+        width: Int,
+        height: Int,
+        component: Int
+    ): Float {
+        val x0 = x.toInt().coerceIn(0, max(0, width - 1))
+        val y0 = y.toInt().coerceIn(0, max(0, height - 1))
+        val x1 = min(width - 1, x0 + 1)
+        val y1 = min(height - 1, y0 + 1)
+        val fx = x - x0
+        val fy = y - y0
+        fun value(px: Int, py: Int): Float {
+            val offset = py * plane.rowStride + px * plane.pixelStride +
+                component * 2
+            val buffer = plane.buffer
+            if (offset + 1 >= buffer.capacity()) return 512f
+            val raw = (buffer.get(offset).toInt() and 0xFF) or
+                ((buffer.get(offset + 1).toInt() and 0xFF) shl 8)
+            return (raw shr 6).toFloat()
+        }
+        val top = value(x0, y0) * (1f - fx) + value(x1, y0) * fx
+        val bottom = value(x0, y1) * (1f - fx) + value(x1, y1) * fx
+        return top * (1f - fy) + bottom * fy
+    }
+
+    fun release() {
+        latest?.let { frame ->
+            if (!frame.isRecycled) frame.recycle()
+        }
+        latest = null
+        runCatching { decoder.stop() }
+        runCatching { decoder.release() }
+        runCatching { extractor.release() }
+    }
+}
+
+private fun floatToHalfBits(value: Float): Short {
+    if (value <= 0f) return 0
+    if (value >= 65504f) return 0x7BFF.toShort()
+    val bits = value.toRawBits()
+    val sign = (bits shr 16) and 0x8000
+    var exponent = ((bits shr 23) and 0xFF) - 112
+    var fraction = bits and 0x7FFFFF
+    if (exponent <= 0) {
+        if (exponent < -10) return sign.toShort()
+        fraction = fraction or 0x800000
+        val shift = 14 - exponent
+        var halfFraction = fraction shr shift
+        if ((fraction shr (shift - 1)) and 1 != 0 &&
+            (halfFraction and 1 != 0 ||
+                (fraction and ((1 shl (shift - 1)) - 1)) != 0)
+        ) {
+            halfFraction++
+        }
+        return (sign or halfFraction).toShort()
+    }
+    if (exponent >= 31) return (sign or 0x7C00).toShort()
+    if ((fraction and 0x1000) != 0 && (fraction and 0x1FFF) != 0x1000) {
+        fraction += 0x2000
+        if ((fraction and 0x800000) != 0) {
+            fraction = 0
+            exponent++
+            if (exponent >= 31) return (sign or 0x7C00).toShort()
+        }
+    }
+    return (sign or (exponent shl 10) or (fraction shr 13)).toShort()
+}
+
 private class SurfaceRenderer(
     surface: Surface,
     private val width: Int,
     private val height: Int,
     displayWidth: Int,
     displayHeight: Int,
-    options: VideoEditOptions
+    options: VideoEditOptions,
+    private val hdrTransfer: Int = 0
 ) {
     private val editUniforms = VideoEditUniforms(options, displayWidth, displayHeight)
     private val display: EGLDisplay
@@ -2292,22 +3173,48 @@ private class SurfaceRenderer(
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         EGL14.eglInitialize(display, version, 0, version, 1)
-        val configAttribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, 0x40,
-            0x3142, 1, EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0)
-        val config = configs[0] ?: throw IllegalStateException("EGL config unavailable")
+        fun chooseConfig(red: Int, green: Int, blue: Int, alpha: Int): EGLConfig? {
+            val configAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, red, EGL14.EGL_GREEN_SIZE, green,
+                EGL14.EGL_BLUE_SIZE, blue, EGL14.EGL_ALPHA_SIZE, alpha,
+                EGL14.EGL_RENDERABLE_TYPE, 0x40,
+                0x3142, 1, EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            EGL14.eglChooseConfig(
+                display, configAttribs, 0, configs, 0, 1, numConfigs, 0
+            )
+            return if (numConfigs[0] > 0) configs[0] else null
+        }
+        val config = (if (hdrTransfer != 0) {
+            chooseConfig(10, 10, 10, 2)
+        } else {
+            null
+        }) ?: chooseConfig(8, 8, 8, 8)
+            ?: throw IllegalStateException("EGL config unavailable")
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
-        eglSurface = EGL14.eglCreateWindowSurface(
-            display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+        val surfaceAttribs = when (hdrTransfer) {
+            MediaFormat.COLOR_TRANSFER_ST2084 -> intArrayOf(
+                0x309D, 0x3340, EGL14.EGL_NONE
+            )
+            MediaFormat.COLOR_TRANSFER_HLG -> intArrayOf(
+                0x309D, 0x3341, EGL14.EGL_NONE
+            )
+            else -> intArrayOf(EGL14.EGL_NONE)
+        }
+        var createdSurface = EGL14.eglCreateWindowSurface(
+            display, config, surface, surfaceAttribs, 0
         )
+        if (createdSurface == EGL14.EGL_NO_SURFACE && hdrTransfer != 0) {
+            createdSurface = EGL14.eglCreateWindowSurface(
+                display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+            )
+        }
+        eglSurface = createdSurface
         EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
         val vertexShader = compile(
             GLES20.GL_VERTEX_SHADER, videoEditVertexShader(external = false)
@@ -2407,7 +3314,8 @@ private class GpuRenderer(
     sourceWidth: Int,
     sourceHeight: Int,
     private val rotation: Int,
-    options: VideoEditOptions
+    options: VideoEditOptions,
+    private val hdrTransfer: Int = 0
 ) {
     private val editUniforms = VideoEditUniforms(
         options,
@@ -2416,7 +3324,7 @@ private class GpuRenderer(
     )
     private val display: EGLDisplay
     private val context: EGLContext
-    private val eglSurface: EGLSurface
+    private var eglSurface: EGLSurface
     private val program: Int
     private val textureId: Int
     private val surfaceTexture: SurfaceTexture
@@ -2439,22 +3347,47 @@ private class GpuRenderer(
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         EGL14.eglInitialize(display, version, 0, version, 1)
-        val configAttribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, 0x40,
-            0x3142, 1, EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val numConfigs = IntArray(1)
-        EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0)
-        val config = configs[0] ?: throw IllegalStateException("EGL config unavailable")
+        fun chooseConfig(red: Int, green: Int, blue: Int, alpha: Int): EGLConfig? {
+            val configAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, red, EGL14.EGL_GREEN_SIZE, green,
+                EGL14.EGL_BLUE_SIZE, blue, EGL14.EGL_ALPHA_SIZE, alpha,
+                EGL14.EGL_RENDERABLE_TYPE, 0x40,
+                0x3142, 1, EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            EGL14.eglChooseConfig(
+                display, configAttribs, 0, configs, 0, 1, numConfigs, 0
+            )
+            return if (numConfigs[0] > 0) configs[0] else null
+        }
+        val config = (if (hdrTransfer != 0) {
+            chooseConfig(10, 10, 10, 2)
+        } else {
+            null
+        }) ?: chooseConfig(8, 8, 8, 8)
+            ?: throw IllegalStateException("EGL config unavailable")
         context = EGL14.eglCreateContext(
             display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
+        val surfaceAttribs = when (hdrTransfer) {
+            MediaFormat.COLOR_TRANSFER_ST2084 -> intArrayOf(
+                0x309D, 0x3340, EGL14.EGL_NONE
+            )
+            MediaFormat.COLOR_TRANSFER_HLG -> intArrayOf(
+                0x309D, 0x3341, EGL14.EGL_NONE
+            )
+            else -> intArrayOf(EGL14.EGL_NONE)
+        }
         eglSurface = EGL14.eglCreateWindowSurface(
-            display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+            display, config, surface, surfaceAttribs, 0
         )
+        if (eglSurface == EGL14.EGL_NO_SURFACE && hdrTransfer != 0) {
+            eglSurface = EGL14.eglCreateWindowSurface(
+                display, config, surface, intArrayOf(EGL14.EGL_NONE), 0
+            )
+        }
         EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
         val vertexShader = compile(
             GLES20.GL_VERTEX_SHADER, videoEditVertexShader(external = true)
@@ -2548,7 +3481,7 @@ private class GpuRenderer(
         }
         GLES20.glUniform1i(textureHandle, 0)
         GLES20.glUniformMatrix4fv(texMatrixHandle, 1, false, texMatrix, 0)
-        GLES20.glUniform1i(rotationHandle, rotation)
+        GLES20.glUniform1i(rotationHandle, 0)
         GLES20.glUniform1f(zoomHandle, zoom)
         GLES20.glUniform2f(offsetHandle, shiftX / width * 2f, -shiftY / height * 2f)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
