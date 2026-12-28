@@ -3249,14 +3249,19 @@ fun warmVideoPlayer(context: Context) {
 
 private object VideoPlayerPool {
     private var pooled: ExoPlayer? = null
+    private var pooledHdr = false
 
-    fun acquire(context: Context): ExoPlayer {
+    fun acquire(context: Context, hdr: Boolean = false): ExoPlayer {
         pooled?.let {
+            if (pooledHdr == hdr) {
+                pooled = null
+                return it
+            }
+            runCatching { it.release() }
             pooled = null
-            return it
         }
         val renderers = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
+            .setEnableDecoderFallback(!hdr)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
         val trackSelector = DefaultTrackSelector(context)
         trackSelector.parameters = trackSelector.buildUponParameters()
@@ -3265,7 +3270,12 @@ private object VideoPlayerPool {
             .setAllowAudioMixedMimeTypeAdaptiveness(true)
             .build()
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(2500, 15000, 250, 500)
+            .setBufferDurationsMs(
+                if (hdr) 5000 else 1000,
+                15000,
+                0,
+                if (hdr) 1000 else 250
+            )
             .setTargetBufferBytes(16 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -3275,7 +3285,7 @@ private object VideoPlayerPool {
             .build()
     }
 
-    fun release(context: Context, player: ExoPlayer) {
+    fun release(context: Context, player: ExoPlayer, hdr: Boolean = false) {
         if (pooled != null) {
             runCatching { player.release() }
             return
@@ -3289,6 +3299,7 @@ private object VideoPlayerPool {
             player.volume = 1f
         }
         pooled = player
+        pooledHdr = hdr
     }
 }
 
@@ -3369,7 +3380,8 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         if (target == null || probe.frameRate <= 0f) return
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching {
-                target.setFrameRate(probe.frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                val vote = if (probe.frameRate in 55f..65f) 120f else probe.frameRate
+                target.setFrameRate(vote, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
             }
         }
     }
@@ -3391,7 +3403,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
             override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                 if (textureView != view) return
                 updateTextureSurface(texture)
-                view.post { if (textureView == view && !released) createPlayer() }
+                if (textureView == view && !released) createPlayer()
             }
             override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
                 applyTransform()
@@ -3409,7 +3421,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         }
         if (view.isAvailable) {
             view.surfaceTexture?.let { updateTextureSurface(it) }
-            view.post { if (textureView == view && !released) createPlayer() }
+            if (textureView == view && !released) createPlayer()
         }
         exo?.let { player ->
             runCatching { player.setVideoTextureView(view) }
@@ -3430,7 +3442,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
                 if (surfaceView != view) return
                 surface = holder.surface
                 applyFrameRate(surface)
-                view.post { if (surfaceView == view && !released) createPlayer() }
+                if (surfaceView == view && !released) createPlayer()
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
             override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -3443,7 +3455,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         if (view.holder.surface?.isValid == true) {
             surface = view.holder.surface
             applyFrameRate(surface)
-            view.post { if (surfaceView == view && !released) createPlayer() }
+            if (surfaceView == view && !released) createPlayer()
         }
         exo?.let { player ->
             surface?.let { runCatching { player.setVideoSurface(it) } }
@@ -3471,7 +3483,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         if (exo != null || fallback != null || released) return
         val currentSurface = surface ?: return
         try {
-            val player = VideoPlayerPool.acquire(context)
+            val player = VideoPlayerPool.acquire(context, probe.hdr)
             exo = player
             playerErrored = false
             player.setAudioAttributes(
@@ -3519,7 +3531,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
             }
             playerListener = listener
             player.addListener(listener)
-            player.playWhenReady = desiredPlaying == true
+            player.playWhenReady = desiredPlaying == true && !probe.hdr
             player.setMediaItem(ExoMediaItem.fromUri(uri))
             player.prepare()
         } catch (e: Exception) {
@@ -3677,7 +3689,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
             playerListener?.let { runCatching { player.removeListener(it) } }
             playerListener = null
             if (playerErrored) runCatching { player.release() }
-            else VideoPlayerPool.release(context, player)
+            else VideoPlayerPool.release(context, player, probe.hdr)
         }
         val current = fallback
         fallback = null
@@ -3711,10 +3723,7 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
     val context = LocalContext.current
     val probeKey = "${item.uri}|${item.modifiedSeconds}|${item.sizeBytes}"
     var probe by remember(item.uri) {
-        mutableStateOf(
-            videoProbeCache[probeKey]
-                ?: VideoProbe(false, false, 0f, item.widthPx, item.heightPx)
-        )
+        mutableStateOf(videoProbeCache[probeKey])
     }
     LaunchedEffect(item.uri) {
         if (videoProbeCache[probeKey] == null) {
@@ -3723,7 +3732,19 @@ fun VideoPlayer(item: MediaItem, autoplayMotion: Boolean, loopVideo: Boolean, mu
             probe = loaded
         }
     }
-    VideoPlayerReady(item, probe, autoplayMotion, loopVideo, muted, fillBounds, scrolling, onReady, onRelease, onHdrChanged)
+    val loadedProbe = probe
+    if (loadedProbe == null) {
+        ThumbImage(
+            item = item,
+            sizePx = 720,
+            contentDescription = item.name,
+            contentScale = if (fillBounds) ContentScale.Crop else ContentScale.Fit,
+            synchronousOnly = true,
+            modifier = Modifier.fillMaxSize()
+        )
+    } else {
+        VideoPlayerReady(item, loadedProbe, autoplayMotion, loopVideo, muted, fillBounds, scrolling, onReady, onRelease, onHdrChanged)
+    }
 }
 
 @Composable
@@ -3805,6 +3826,9 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
                 AndroidView(
                     factory = { viewContext ->
                         SurfaceView(viewContext).also { surfaceView ->
+                            if (probe.width > 0 && probe.height > 0) {
+                                surfaceView.holder.setFixedSize(probe.width, probe.height)
+                            }
                             controller.attachSurface(surfaceView)
                         }
                     },
