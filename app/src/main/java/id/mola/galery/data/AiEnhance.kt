@@ -464,29 +464,9 @@ object AiEnhance {
         return if (sign == 1) -value else value
     }
 
-    fun saveBitmap(context: Context, bitmap: Bitmap): Uri {
+    fun saveBitmap(context: Context, bitmap: Bitmap, sourceUri: Uri? = null): Uri {
         val name = "Enhance_" +
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Mola Galery")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-        }
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-        ) ?: throw IllegalStateException("Could not save enhanced photo")
-        context.contentResolver.openOutputStream(uri)?.use { output ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
-        } ?: throw IllegalStateException("Could not save enhanced photo")
-        if (Build.VERSION.SDK_INT >= 29) {
-            val finalValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
-            }
-            context.contentResolver.update(uri, finalValues, null, null)
-        }
-        return uri
+        return savePhotoWithPreservedMetadata(context, sourceUri, bitmap, name, 95)
     }
 }

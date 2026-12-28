@@ -93,7 +93,7 @@ The video preview has a player bar with play/pause, a seek bar you can drag, the
 
 Optional AI help runs on your phone:
 
-- **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after.
+- **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after. Edited, enhanced, and erased photos keep Ultra HDR, EXIF, and color profile information from the original when the original has them.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
 - **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly.
 - **Smotion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.

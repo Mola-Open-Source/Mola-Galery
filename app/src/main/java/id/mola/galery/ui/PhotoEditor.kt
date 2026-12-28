@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil3.compose.AsyncImage
 import id.mola.galery.data.AiEnhance
+import id.mola.galery.data.AppliedEraserMask
 import id.mola.galery.data.EraserStroke
 import id.mola.galery.data.AiEraserModel
 import id.mola.galery.data.FeatureModel
@@ -120,6 +121,7 @@ import id.mola.galery.data.isMolaLighterEnhanceEnabled
 import id.mola.galery.data.isMolaLighterEraserEnabled
 import id.mola.galery.data.isMolaLighterStabilizerEnabled
 import id.mola.galery.data.MagicEraser
+import id.mola.galery.data.savePhotoWithPreservedMetadata
 import id.mola.galery.data.VideoEditOptions
 import id.mola.galery.data.VideoStabilize
 import id.mola.galery.model.MediaItem
@@ -429,9 +431,46 @@ fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
     var sample = 1
     while (bounds.outWidth / sample > 4096 || bounds.outHeight / sample > 4096) sample *= 2
     val readOptions = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-    val source = context.contentResolver.openInputStream(uri)?.use {
+    val decodedSource = context.contentResolver.openInputStream(uri)?.use {
         android.graphics.BitmapFactory.decodeStream(it, null, readOptions)
     } ?: return
+    val orientation = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            android.media.ExifInterface(stream).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+    val orientationMatrix = android.graphics.Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 ->
+            orientationMatrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 ->
+            orientationMatrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 ->
+            orientationMatrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL ->
+            orientationMatrix.postScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL ->
+            orientationMatrix.postScale(1f, -1f)
+        android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+            orientationMatrix.postRotate(90f)
+            orientationMatrix.postScale(-1f, 1f)
+        }
+        android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+            orientationMatrix.postRotate(270f)
+            orientationMatrix.postScale(-1f, 1f)
+        }
+    }
+    val source = if (orientationMatrix.isIdentity) {
+        decodedSource
+    } else {
+        android.graphics.Bitmap.createBitmap(
+            decodedSource, 0, 0, decodedSource.width, decodedSource.height,
+            orientationMatrix, true
+        )
+    }
     val transform = android.graphics.Matrix().apply {
         if (state.flip) postScale(-1f, 1f)
         val totalRotation = state.rotation + state.straighten
@@ -477,23 +516,36 @@ fun saveEditedCopy(context: Context, uri: Uri, state: EditState) {
     canvas.drawBitmap(working, 0f, 0f, paint)
     result = applyBokehAndVignette(sharpenedBitmap(result, state.sharpness), state)
     val newName = "Edit_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
-        put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-        if (Build.VERSION.SDK_INT >= 29) {
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Mola Galery")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+    savePhotoWithPreservedMetadata(context, uri, result, newName, 92) { contents ->
+        var transformed = if (state.flip || state.rotation != 0f ||
+            state.straighten != 0f || state.skewP != 0f || state.skewV != 0f
+        ) {
+            android.graphics.Bitmap.createBitmap(
+                contents, 0, 0, contents.width, contents.height, transform, true
+            )
+        } else {
+            contents
         }
-    }
-    val newUri = context.contentResolver.insert(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-    ) ?: return
-    context.contentResolver.openOutputStream(newUri)?.use { output ->
-        result.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, output)
-    }
-    if (Build.VERSION.SDK_INT >= 29) {
-        val finalValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        context.contentResolver.update(newUri, finalValues, null, null)
+        val gainmapAspect = state.cropAspect
+        if (gainmapAspect != null && gainmapAspect > 0f) {
+            val currentAspect = transformed.width.toFloat() / transformed.height
+            transformed = if (currentAspect > gainmapAspect) {
+                val cropWidth = (transformed.height * gainmapAspect).roundToInt()
+                    .coerceIn(1, transformed.width)
+                android.graphics.Bitmap.createBitmap(
+                    transformed, (transformed.width - cropWidth) / 2, 0,
+                    cropWidth, transformed.height
+                )
+            } else {
+                val cropHeight = (transformed.width / gainmapAspect).roundToInt()
+                    .coerceIn(1, transformed.height)
+                android.graphics.Bitmap.createBitmap(
+                    transformed, 0, (transformed.height - cropHeight) / 2,
+                    transformed.width, cropHeight
+                )
+            }
+        }
+        transformed
     }
 }
 
@@ -546,6 +598,9 @@ fun PhotoEditor(
     var eraserRedo by remember(item.uri) { mutableStateOf<List<EraserStroke>>(emptyList()) }
     var currentStrokePoints by remember(item.uri) { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var erasedBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var appliedEraserMasks by remember(item.uri) {
+        mutableStateOf<List<AppliedEraserMask>>(emptyList())
+    }
     var erasedBeforeBitmap by remember(item.uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showBefore by remember(item.uri) { mutableStateOf(false) }
     var videoPlaying by remember(item.uri) { mutableStateOf(true) }
@@ -720,6 +775,7 @@ fun PhotoEditor(
                     val stateToSave = draft
                     val bitmapToSave = enhancedBitmap
                     val erasedToSave = erasedBitmap
+                    val appliedMasksToSave = appliedEraserMasks
                     val videoToSave = stabilizedFile
                     val needsVideoExport = item.video && videoToSave == null &&
                         (stateToSave.hasEdits || hasTrimEdits)
@@ -758,12 +814,15 @@ fun PhotoEditor(
                                         erasedToSave != null ->
                                             MagicEraser.saveBitmap(
                                                 context,
-                                                erasedToSave
+                                                erasedToSave,
+                                                item.uri,
+                                                appliedMasksToSave
                                             )
                                         bitmapToSave != null ->
                                             AiEnhance.saveBitmap(
                                                 context,
-                                                bitmapToSave
+                                                bitmapToSave,
+                                                item.uri
                                             )
                                         else ->
                                             saveEditedCopy(context, item.uri, stateToSave)
@@ -1862,6 +1921,15 @@ fun PhotoEditor(
                                                     }
                                                     erasedBeforeBitmap = baseToErase
                                                     erasedBitmap = result
+                                                    appliedEraserMasks = appliedEraserMasks +
+                                                        AppliedEraserMask(
+                                                            strokes = strokesToErase,
+                                                            frameAspect = frameAspect,
+                                                            flip = flipToErase,
+                                                            rotation = rotationToErase,
+                                                            baseWidth = result.width,
+                                                            baseHeight = result.height
+                                                        )
                                                     eraserStrokes = emptyList()
                                                     eraserRedo = emptyList()
                                                     showBefore = false
@@ -1896,6 +1964,7 @@ fun PhotoEditor(
                                                     enhancedBitmap = result
                                                     erasedBitmap = null
                                                     erasedBeforeBitmap = null
+                                                    appliedEraserMasks = emptyList()
                                                     showBefore = false
                                                     enhanceMessage = "Tap Done to save. Hold compare for before."
                                                 } catch (error: CancellationException) {

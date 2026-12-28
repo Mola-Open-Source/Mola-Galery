@@ -37,6 +37,15 @@ data class EraserStroke(
     val diameter: Float
 )
 
+data class AppliedEraserMask(
+    val strokes: List<EraserStroke>,
+    val frameAspect: Float,
+    val flip: Boolean,
+    val rotation: Float,
+    val baseWidth: Int,
+    val baseHeight: Int
+)
+
 object MagicEraser {
     private const val MODEL_SIZE = 512
     private const val MAX_SIDE = 4096
@@ -548,30 +557,148 @@ object MagicEraser {
         return bitmap
     }
 
-    fun saveBitmap(context: Context, bitmap: Bitmap): Uri {
+    fun saveBitmap(
+        context: Context,
+        bitmap: Bitmap,
+        sourceUri: Uri? = null,
+        appliedMasks: List<AppliedEraserMask> = emptyList()
+    ): Uri {
         val name = "Erase_" +
             SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Mola Galery")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+        return savePhotoWithPreservedMetadata(context, sourceUri, bitmap, name, 95) { contents ->
+            inpaintGainmap(contents, appliedMasks)
+        }
+    }
+
+    private fun inpaintGainmap(
+        contents: Bitmap,
+        appliedMasks: List<AppliedEraserMask>
+    ): Bitmap {
+        if (appliedMasks.isEmpty()) return contents
+        val mask = Bitmap.createBitmap(contents.width, contents.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(mask)
+        for (applied in appliedMasks) {
+            val mapped = applied.strokes.map {
+                mapStroke(
+                    it, applied.baseWidth, applied.baseHeight,
+                    applied.frameAspect, applied.flip, applied.rotation
+                )
+            }
+            val scaleX = contents.width.toFloat() / applied.baseWidth
+            val scaleY = contents.height.toFloat() / applied.baseHeight
+            for (stroke in mapped) {
+                val diameter = stroke.diameterPx * (scaleX + scaleY) / 2f
+                val paint = Paint().apply {
+                    color = android.graphics.Color.WHITE
+                    style = Paint.Style.STROKE
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                    isAntiAlias = true
+                    strokeWidth = diameter * 1.12f + max(contents.width, contents.height) * 0.004f
+                }
+                if (stroke.points.size == 1) {
+                    val fill = Paint(paint).apply { style = Paint.Style.FILL }
+                    canvas.drawCircle(
+                        stroke.points[0].first * scaleX,
+                        stroke.points[0].second * scaleY,
+                        paint.strokeWidth / 2f,
+                        fill
+                    )
+                } else {
+                    val path = Path()
+                    path.moveTo(stroke.points[0].first * scaleX, stroke.points[0].second * scaleY)
+                    for (point in stroke.points.drop(1)) {
+                        path.lineTo(point.first * scaleX, point.second * scaleY)
+                    }
+                    canvas.drawPath(path, paint)
+                }
             }
         }
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-        ) ?: throw IllegalStateException("Could not save erased photo")
-        context.contentResolver.openOutputStream(uri)?.use { output ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
-        } ?: throw IllegalStateException("Could not save erased photo")
-        if (Build.VERSION.SDK_INT >= 29) {
-            val finalValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
-            }
-            context.contentResolver.update(uri, finalValues, null, null)
+        val source = contents.copy(Bitmap.Config.ARGB_8888, true) ?: contents
+        val filled = fillMasked(source, mask)
+        if (filled != source && source != contents && !source.isRecycled) source.recycle()
+        if (!mask.isRecycled) mask.recycle()
+        return filled
+    }
+
+    private fun fillMasked(source: Bitmap, mask: Bitmap): Bitmap {
+        val width = source.width
+        val height = source.height
+        val pixels = IntArray(width * height)
+        val maskPixels = IntArray(width * height)
+        source.getPixels(pixels, 0, width, 0, 0, width, height)
+        mask.getPixels(maskPixels, 0, width, 0, 0, width, height)
+        val masked = BooleanArray(width * height) {
+            (maskPixels[it] ushr 24) > 0
         }
-        return uri
+        if (masked.none { it } || masked.all { it }) return source
+        if (max(width, height) > 128) {
+            val smallWidth = max(1, width / 2)
+            val smallHeight = max(1, height / 2)
+            val smallSource = Bitmap.createScaledBitmap(source, smallWidth, smallHeight, true)
+            val smallMask = Bitmap.createScaledBitmap(mask, smallWidth, smallHeight, true)
+            val smallFilled = fillMasked(smallSource, smallMask)
+            val upscaled = Bitmap.createScaledBitmap(smallFilled, width, height, true)
+            val upscaledPixels = IntArray(width * height)
+            upscaled.getPixels(upscaledPixels, 0, width, 0, 0, width, height)
+            for (index in pixels.indices) {
+                if (masked[index]) pixels[index] = upscaledPixels[index]
+            }
+            if (!upscaled.isRecycled) upscaled.recycle()
+            if (smallFilled != smallSource && !smallFilled.isRecycled) smallFilled.recycle()
+            if (!smallSource.isRecycled) smallSource.recycle()
+            if (!smallMask.isRecycled) smallMask.recycle()
+        }
+        repeat(if (max(width, height) > 128) 24 else 400) {
+            val previous = pixels.copyOf()
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val index = y * width + x
+                    if (!masked[index]) continue
+                    var red = 0
+                    var green = 0
+                    var blue = 0
+                    var count = 0
+                    if (x > 0) {
+                        val color = previous[index - 1]
+                        red += (color shr 16) and 0xFF
+                        green += (color shr 8) and 0xFF
+                        blue += color and 0xFF
+                        count++
+                    }
+                    if (x + 1 < width) {
+                        val color = previous[index + 1]
+                        red += (color shr 16) and 0xFF
+                        green += (color shr 8) and 0xFF
+                        blue += color and 0xFF
+                        count++
+                    }
+                    if (y > 0) {
+                        val color = previous[index - width]
+                        red += (color shr 16) and 0xFF
+                        green += (color shr 8) and 0xFF
+                        blue += color and 0xFF
+                        count++
+                    }
+                    if (y + 1 < height) {
+                        val color = previous[index + width]
+                        red += (color shr 16) and 0xFF
+                        green += (color shr 8) and 0xFF
+                        blue += color and 0xFF
+                        count++
+                    }
+                    if (count > 0) {
+                        pixels[index] = (0xFF shl 24) or
+                            ((red / count) shl 16) or
+                            ((green / count) shl 8) or
+                            (blue / count)
+                    }
+                }
+            }
+        }
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, width, 0, 0, width, height)
+        return result
     }
 }
 
