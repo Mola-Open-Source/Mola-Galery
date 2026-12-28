@@ -166,7 +166,7 @@ Hold your profile picture at the top of Collections to open the hidden settings 
 - **Wallpaper Engine** — turn Gyro Parallax or Panorama Parallax on or off for live photo wallpapers, and adjust how far and how strongly the image moves.
 - **Mola Code** — set a 6-digit code and choose when it is asked: when the app opens, when opening Hidden, and when opening Recently Deleted. You can also turn on encryption so hidden or deleted files are locked with your code and this phone. Turning it on also encrypts files that are already in Hidden and Recently Deleted. Only someone who knows the code on this phone can open them. Copying the encrypted files to another phone will not open them there.
 - **Mola Advance Security** — extra protection below Mola Code:
-  - **Block Screenshots & Recording** — screenshots, screen recording, and recent-app previews are blocked in Mola. Turning this off asks for your code.
+  - **Block Screenshots & Recording** — screenshots, screen recording, and recent-app previews are blocked in Mola. Mola Code verification screens always block screenshots and recording. Turning this off asks for your code.
   - **Auto Lock** — locks your code again after you leave Mola, right away or after a short wait you choose.
   - **Intruder Photo** — quietly takes a photo when the wrong code is entered, after 1, 2, or 3 wrong tries, using the front camera or front and back cameras. These photos stay private inside Mola and can only be opened here with your code plus face unlock, fingerprint, or your screen lock. You can view and delete them one by one.
   - **Share Without Location** — when you share from Mola, a copy is sent with photo GPS and video location removed. Other photo metadata stays, and your original file does not change.

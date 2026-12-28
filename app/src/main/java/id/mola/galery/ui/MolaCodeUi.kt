@@ -146,7 +146,18 @@ private fun MolaCodePad(
     SideEffect {
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
         if (dialogWindow != null) {
-            MolaAdvanceSecurity.apply(context, dialogWindow)
+            MolaAdvanceSecurity.apply(dialogWindow, true)
+        }
+    }
+    DisposableEffect(context) {
+        var activityContext: android.content.Context? = context
+        while (activityContext is ContextWrapper && activityContext !is Activity) {
+            activityContext = activityContext.baseContext
+        }
+        val window = (activityContext as? Activity)?.window
+        MolaAdvanceSecurity.apply(window, true)
+        onDispose {
+            MolaAdvanceSecurity.apply(context, window)
         }
     }
     val scope = rememberCoroutineScope()
