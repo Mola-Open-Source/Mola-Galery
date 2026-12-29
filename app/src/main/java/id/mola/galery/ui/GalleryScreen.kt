@@ -6414,7 +6414,7 @@ fun CollectionsOverlay(
                     blurDp = 28f,
                     exportedBackdrop = profileSheetBackdrop
                 )
-                .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
+                .border(0.25.dp, AppTheme.overlay.copy(alpha = 0.10f), RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
