@@ -268,13 +268,30 @@ fun MediaViewer(
 ) {
     ForceDarkEffect()
     val context = LocalContext.current
-    val viewerItems = remember { items }
+    var viewerItems by remember { mutableStateOf(items) }
     if (viewerItems.isEmpty()) return
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, viewerItems.lastIndex)
     ) { viewerItems.size }
     val currentPage = pagerState.currentPage.coerceIn(0, viewerItems.lastIndex)
     val currentItem = viewerItems[currentPage]
+    LaunchedEffect(currentPage) {
+        val indexes = (currentPage - 1..currentPage + 1)
+            .filter { it in viewerItems.indices }
+            .filter { MolaVault.isPlaceholderUri(viewerItems[it].uri) }
+        if (indexes.isNotEmpty()) {
+            val resolved = withContext(Dispatchers.IO) {
+                indexes.mapNotNull { index ->
+                    MolaVault.materializeItem(context, viewerItems[index])?.let { index to it }
+                }
+            }
+            if (resolved.isNotEmpty()) {
+                viewerItems = viewerItems.toMutableList().also { updated ->
+                    resolved.forEach { (index, item) -> updated[index] = item }
+                }
+            }
+        }
+    }
     LaunchedEffect(currentItem.uri) {
         recordRecentMedia(context, RECENTLY_VIEWED_KEY, listOf(currentItem.uri))
         onRecentMediaChanged()

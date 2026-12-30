@@ -460,6 +460,7 @@ data class VaultEntry(
 
 object MolaVault {
     private const val CHUNK_SIZE = 1024 * 1024
+    private val indexLock = Any()
     private val magic = "MOLAVLT1".toByteArray(Charsets.UTF_8)
 
     @Volatile
@@ -636,7 +637,18 @@ object MolaVault {
     }
 
     private fun saveEntries(context: Context, entries: List<VaultEntry>) {
-        encryptIndex(context, entries)
+        synchronized(indexLock) {
+            encryptIndex(context, entries)
+        }
+    }
+
+    private fun updateEntries(
+        context: Context,
+        transform: (List<VaultEntry>) -> List<VaultEntry>
+    ) {
+        synchronized(indexLock) {
+            encryptIndex(context, transform(loadEntries(context)))
+        }
     }
 
     private fun nonce(baseNonce: ByteArray, chunkIndex: Int): ByteArray {
@@ -852,12 +864,10 @@ object MolaVault {
                     existing.id to null
                 } else {
                     pendingFile(context, existing.id).writeText(item.uri.toString())
-                    saveEntries(
-                        context,
-                        loadEntries(context).map {
+                    updateEntries(context) { entries -> entries.map {
                             if (it.id == existing.id) it.copy(pending = true) else it
                         }
-                    )
+                    }
                     existing.id to item.uri
                 }
             }
@@ -881,7 +891,7 @@ object MolaVault {
                 sha256 = sha256,
                 pending = true
             )
-            saveEntries(context, loadEntries(context) + entry)
+            updateEntries(context) { entries -> entries + entry }
             pendingFile(context, id).writeText(item.uri.toString())
             val owned = Build.VERSION.SDK_INT < 30 ||
                 item.ownerPackage == context.packageName || canManageMedia(context)
@@ -892,12 +902,10 @@ object MolaVault {
                 (readableMediaLength(context, item.uri) ?: 0L) <= 0L
             if (deleted) {
                 pendingFile(context, id).delete()
-                saveEntries(
-                    context,
-                    loadEntries(context).map {
+                updateEntries(context) { entries -> entries.map {
                         if (it.id == id) it.copy(pending = false) else it
                     }
-                )
+                }
                 id to null
             } else {
                 id to item.uri
@@ -908,7 +916,7 @@ object MolaVault {
             pendingFile(context, id).delete()
             runCatching {
                 if (MolaCodeSession.unlocked) {
-                    saveEntries(context, loadEntries(context).filterNot { entry -> entry.id == id })
+                    updateEntries(context) { entries -> entries.filterNot { entry -> entry.id == id } }
                 }
             }
             null
@@ -931,12 +939,10 @@ object MolaVault {
         for (id in ids) pendingFile(context, id).delete()
         if (MolaCodeSession.unlocked && ids.isNotEmpty()) {
             runCatching {
-                saveEntries(
-                    context,
-                    loadEntries(context).map {
+                updateEntries(context) { entries -> entries.map {
                         if (it.id in ids) it.copy(pending = false) else it
                     }
-                )
+                }
             }
         }
     }
@@ -949,7 +955,7 @@ object MolaVault {
         }
         if (MolaCodeSession.unlocked && ids.isNotEmpty()) {
             runCatching {
-                saveEntries(context, loadEntries(context).filterNot { it.id in ids })
+                updateEntries(context) { entries -> entries.filterNot { it.id in ids } }
             }
         }
     }
@@ -980,15 +986,9 @@ object MolaVault {
         return loadEntries(context)
             .filter { it.kind == kind && it.sizeBytes > 0L && it.restoredUri.isBlank() && isEntryActive(context, it) }
             .sortedByDescending { it.timestampSeconds }
-            .mapNotNull { entry ->
-                val cacheFile = materializeEntry(context, entry) ?: return@mapNotNull null
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    context.packageName + ".fileprovider",
-                    cacheFile
-                )
+            .map { entry ->
                 MediaItem(
-                    uri = uri,
+                    uri = placeholderUri(entry),
                     name = entry.name,
                     timestampSeconds = entry.timestampSeconds,
                     video = entry.video,
@@ -1003,6 +1003,40 @@ object MolaVault {
                     vaultId = entry.id
                 )
             }
+    }
+
+    private fun placeholderUri(entry: VaultEntry): Uri =
+        Uri.Builder()
+            .scheme("mola-vault")
+            .authority(entry.id)
+            .appendPath(entry.name)
+            .build()
+
+    fun isPlaceholderUri(uri: Uri): Boolean = uri.scheme == "mola-vault"
+
+    fun materializeItem(context: Context, item: MediaItem): MediaItem? {
+        val id = item.vaultId ?: return item
+        if (!isPlaceholderUri(item.uri)) return item
+        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return null
+        val cacheFile = materializeEntry(context, entry) ?: return null
+        val uri = FileProvider.getUriForFile(
+            context,
+            context.packageName + ".fileprovider",
+            cacheFile
+        )
+        return item.copy(uri = uri)
+    }
+
+    fun materializeUri(context: Context, uri: Uri): Uri? {
+        if (!isPlaceholderUri(uri)) return uri
+        val id = uri.authority ?: return null
+        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return null
+        val cacheFile = materializeEntry(context, entry) ?: return null
+        return FileProvider.getUriForFile(
+            context,
+            context.packageName + ".fileprovider",
+            cacheFile
+        )
     }
 
     private fun cacheFile(context: Context, entry: VaultEntry): File {
@@ -1147,7 +1181,7 @@ object MolaVault {
 
     private fun finishRestoredEntry(context: Context, entry: VaultEntry): Boolean {
         return runCatching {
-            saveEntries(context, loadEntries(context).filterNot { it.id == entry.id })
+            updateEntries(context) { entries -> entries.filterNot { it.id == entry.id } }
             entryFile(context, entry.id).delete()
             pendingFile(context, entry.id).delete()
             clearCacheFor(context, entry.id)
@@ -1208,12 +1242,10 @@ object MolaVault {
 
     private fun clearRestoredUri(context: Context, id: String): Boolean =
         runCatching {
-            saveEntries(
-                context,
-                loadEntries(context).map {
+            updateEntries(context) { entries -> entries.map {
                     if (it.id == id) it.copy(restoredUri = "") else it
                 }
-            )
+            }
             true
         }.getOrDefault(false)
 
@@ -1417,12 +1449,10 @@ object MolaVault {
                         !saveRescuePreferenceUri(context, entry.kind, uri)
                     ) {
                         stage = "preference save failed"
-                        saveEntries(
-                            context,
-                            loadEntries(context).map {
+                        updateEntries(context) { entries -> entries.map {
                                 if (it.id == id) it.copy(restoredUri = uri.toString()) else it
                             }
-                        )
+                        }
                         return@runCatching false
                     }
                     if (!plainRestore) {
@@ -1432,14 +1462,12 @@ object MolaVault {
                     if (!finished) {
                         stage = "index save failed"
                         runCatching {
-                            saveEntries(
-                                context,
-                                loadEntries(context).map {
+                            updateEntries(context) { entries -> entries.map {
                                     if (it.id == id) {
                                         it.copy(restoredUri = uri.toString())
                                     } else it
                                 }
-                            )
+                            }
                         }
                     }
                     finished
@@ -1460,14 +1488,12 @@ object MolaVault {
                     }.getOrDefault(false)
                     if (!removed && readableMediaLength(context, created) == 0L) {
                         runCatching {
-                            saveEntries(
-                                context,
-                                loadEntries(context).map {
+                            updateEntries(context) { entries -> entries.map {
                                     if (it.id == id) {
                                         it.copy(restoredUri = created.toString())
                                     } else it
                                 }
-                            )
+                            }
                         }
                         return failDecrypt(stage)
                     }
@@ -1625,7 +1651,7 @@ object MolaVault {
             entryFile(context, id).delete()
             pendingFile(context, id).delete()
             clearCacheFor(context, id)
-            saveEntries(context, loadEntries(context).filterNot { it.id == id })
+            updateEntries(context) { entries -> entries.filterNot { it.id == id } }
             true
         }.getOrDefault(false)
     }

@@ -53,15 +53,17 @@ object ThumbMemoryCache {
         if (existing != null) return existing.await()
         try {
             val bitmap = withContext(NonCancellable + decodeDispatcher) {
-                get(item, bucket) ?: ThumbnailDiskCache.load(
+                get(item, bucket) ?: MolaVault.materializeItem(context.applicationContext, item)?.let { resolved ->
+                    ThumbnailDiskCache.load(
                     context.applicationContext,
-                    item.uri,
+                    resolved.uri,
                     bucket,
                     item.modifiedSeconds,
                     item.sizeBytes,
                     item.widthPx,
                     item.heightPx
-                )?.also { cache.put(key, it) }
+                    )
+                }?.also { cache.put(key, it) }
             }
             deferred.complete(bitmap)
             return bitmap

@@ -271,6 +271,9 @@ import id.mola.galery.ui.glass.backdrop.backdrops.rememberCombinedBackdrop
 import id.mola.galery.util.formatDuration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 
 private data class CollectionsData(
     val peopleItems: List<MediaItem>,
@@ -509,6 +512,7 @@ fun MolaScreen() {
     var mediaTypeFilter by remember { mutableIntStateOf(0) }
     var filterMenuOpen by remember { mutableStateOf(false) }
     var selectMenuOpen by remember { mutableStateOf(false) }
+    var bulkProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var selectRatingOpen by remember { mutableStateOf(false) }
     var selectPeopleOpen by remember { mutableStateOf(false) }
     var filterSubmenuAnchor by remember { mutableStateOf<IntRect?>(null) }
@@ -554,8 +558,12 @@ fun MolaScreen() {
         val originalUris = uris.toList()
         if (originalUris.isEmpty()) return
         shareScope.launch {
+            val resolvedUris = withContext(Dispatchers.IO) {
+                originalUris.mapNotNull { MolaVault.materializeUri(context, it) }
+            }
+            if (resolvedUris.isEmpty()) return@launch
             val preparedUris = runCatching {
-                prepareShareUris(context, originalUris)
+                prepareShareUris(context, resolvedUris)
             }.getOrNull() ?: return@launch
             if (preparedUris.isEmpty()) return@launch
             recentlySharedUris = recordRecentMedia(
@@ -1049,12 +1057,24 @@ fun MolaScreen() {
             return
         }
         refreshScope.launch {
-            val failed = mutableListOf<MediaItem>()
-            withContext(Dispatchers.IO) {
-                items.forEach { item ->
-                    val done = if (hide) hideMedia(context, item) else unhideMedia(context, item)
-                    if (!done) failed += item
-                }
+            bulkProgress = 0 to items.size
+            val completed = AtomicInteger(0)
+            val failed = withContext(Dispatchers.IO) {
+                val largeItems = items.count { it.sizeBytes >= 64L * 1024L * 1024L }
+                val parallelism = if (largeItems > items.size / 2) 2 else 4
+                val semaphore = Semaphore(parallelism)
+                items.map { item ->
+                    async {
+                        semaphore.withPermit {
+                            val done = if (hide) hideMedia(context, item) else unhideMedia(context, item)
+                            val doneCount = completed.incrementAndGet()
+                            withContext(Dispatchers.Main) {
+                                bulkProgress = doneCount to items.size
+                            }
+                            if (done) null else item
+                        }
+                    }
+                }.mapNotNull { it.await() }
             }
             if (!hide) {
                 hiddenUris = hiddenUris - items.filterNot { it in failed }.map { it.uri }.toSet()
@@ -1079,6 +1099,7 @@ fun MolaScreen() {
                     saveHiddenPrefs()
                 }
             }
+            bulkProgress = null
             selectMode = false
             selectedUris = emptySet()
             reloadToken++
@@ -1087,7 +1108,8 @@ fun MolaScreen() {
     fun duplicateSelected(items: List<MediaItem>) {
         refreshScope.launch {
             withContext(Dispatchers.IO) {
-                items.forEach { item ->
+                items.forEach { selectedItem ->
+                    val item = MolaVault.materializeItem(context, selectedItem) ?: return@forEach
                     runCatching {
                         val collectionUri = if (item.video) {
                             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -2906,20 +2928,26 @@ fun MolaScreen() {
                         MenuRow("Copy Selected", false, icon = {
                             CopyIcon(AppTheme.text, Modifier.size(17.dp))
                         }) {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val first = selectedItemsForActions.firstOrNull()
-                            if (first != null) {
-                                val clip = ClipData.newUri(
-                                    context.contentResolver,
-                                    displayMolaName(first.name),
-                                    first.uri
-                                )
-                                selectedItemsForActions.drop(1).forEach { item ->
-                                    clip.addItem(ClipData.Item(item.uri))
-                                }
-                                clipboard.setPrimaryClip(clip)
-                            }
                             selectMenuOpen = false
+                            val targets = selectedItemsForActions
+                            refreshScope.launch {
+                                val resolved = withContext(Dispatchers.IO) {
+                                    targets.mapNotNull { MolaVault.materializeItem(context, it) }
+                                }
+                                val first = resolved.firstOrNull()
+                                if (first != null) {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clip = ClipData.newUri(
+                                        context.contentResolver,
+                                        displayMolaName(first.name),
+                                        first.uri
+                                    )
+                                    resolved.drop(1).forEach { item ->
+                                        clip.addItem(ClipData.Item(item.uri))
+                                    }
+                                    clipboard.setPrimaryClip(clip)
+                                }
+                            }
                         }
                         MenuRow("Duplicate Selected", false, icon = {
                             StackIcon(AppTheme.text, Modifier.size(17.dp))
@@ -3696,11 +3724,19 @@ fun MolaScreen() {
                                 }
                             } else {
                             ContextMenuRow("Copy", false, { CopyIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(
-                                    ClipData.newUri(context.contentResolver, displayMolaName(menuItem.name), menuItem.uri)
-                                )
+                                val target = menuItem
                                 contextItem = null
+                                refreshScope.launch {
+                                    val resolved = withContext(Dispatchers.IO) {
+                                        MolaVault.materializeItem(context, target)
+                                    }
+                                    if (resolved != null) {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newUri(context.contentResolver, displayMolaName(resolved.name), resolved.uri)
+                                        )
+                                    }
+                                }
                             }
                             ContextMenuDivider()
                             ContextMenuRow("Share", false, { ShareIcon(AppTheme.text, Modifier.size(20.dp)) }) {
@@ -4231,6 +4267,25 @@ fun MolaScreen() {
                             }
                         }
                     }
+                }
+            }
+            val activeBulkProgress = bulkProgress
+            if (activeBulkProgress != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 86.dp)
+                        .liquidGlass(RoundedCornerShape(50), useLens = false)
+                        .border(MolaGlass.borderWidth, AppTheme.overlay.copy(alpha = 0.22f), RoundedCornerShape(50))
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "Processing ${activeBulkProgress.first} of ${activeBulkProgress.second}",
+                        color = AppTheme.text,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
             GlassConfirmPopup(pendingConfirm) { pendingConfirm = null }
