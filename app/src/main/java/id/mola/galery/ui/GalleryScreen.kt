@@ -20,6 +20,7 @@ import android.os.Handler
 import android.database.ContentObserver
 import android.app.Activity
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -1024,6 +1025,98 @@ fun MolaScreen() {
                     saveHiddenPrefs()
                 }
             }
+        }
+    }
+    fun toggleHideSelected(requestedItems: List<MediaItem>, hide: Boolean) {
+        val lockedItems = lockedAlbumItems(context, requestedItems)
+        val items = requestedItems.filterNot { it in lockedItems }
+        if (lockedItems.isNotEmpty()) {
+            showLockedAlbumMessage(lockedItems)
+            if (items.isEmpty()) return
+        }
+        if (hide && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to encrypt these files."
+            ) { toggleHideSelected(items, true) }
+            return
+        }
+        if (!hide && items.any { it.vaultId != null } && !MolaCodeSession.unlocked) {
+            requireMolaCode(
+                "Mola Code",
+                "Enter your Mola Code to unhide these files."
+            ) { toggleHideSelected(items, false) }
+            return
+        }
+        refreshScope.launch {
+            val failed = mutableListOf<MediaItem>()
+            withContext(Dispatchers.IO) {
+                items.forEach { item ->
+                    val done = if (hide) hideMedia(context, item) else unhideMedia(context, item)
+                    if (!done) failed += item
+                }
+            }
+            if (!hide) {
+                hiddenUris = hiddenUris - items.filterNot { it in failed }.map { it.uri }.toSet()
+                saveHiddenPrefs()
+            } else if (failed.isNotEmpty()) {
+                if (MolaCode.encryptionEnabled(context)) {
+                    val pending = withContext(Dispatchers.IO) {
+                        MolaVault.pendingIdsForUris(context, failed.map { it.uri })
+                    }
+                    if (pending.isNotEmpty()) {
+                        launchSystemDelete(failed.map { it.uri }, permanent = true)
+                    } else {
+                        pendingConfirm = GlassConfirm(
+                            title = "Could Not Hide Files",
+                            message = "${failed.size} file${if (failed.size == 1) "" else "s"} could not be hidden or encrypted. They remain in your library.",
+                            confirmLabel = "OK",
+                            destructive = false
+                        ) {}
+                    }
+                } else {
+                    hiddenUris = hiddenUris + failed.map { it.uri }
+                    saveHiddenPrefs()
+                }
+            }
+            selectMode = false
+            selectedUris = emptySet()
+            reloadToken++
+        }
+    }
+    fun duplicateSelected(items: List<MediaItem>) {
+        refreshScope.launch {
+            withContext(Dispatchers.IO) {
+                items.forEach { item ->
+                    runCatching {
+                        val collectionUri = if (item.video) {
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        } else {
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        }
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, "Copy of " + displayMolaName(item.name))
+                            context.contentResolver.getType(item.uri)?.let { mime ->
+                                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                            }
+                        }
+                        val newUri = context.contentResolver.insert(collectionUri, values)
+                        if (newUri != null) {
+                            val copied = runCatching {
+                                context.contentResolver.openInputStream(item.uri)?.use { input ->
+                                    context.contentResolver.openOutputStream(newUri)?.use { output ->
+                                        input.copyTo(output)
+                                    } ?: error("Could not open duplicate")
+                                } ?: error("Could not read original")
+                            }.isSuccess
+                            if (!copied) context.contentResolver.delete(newUri, null, null)
+                        }
+                    }
+                }
+            }
+            selectMode = false
+            selectedUris = emptySet()
+            reloadToken++
         }
     }
     fun deleteItemsWithCode(
@@ -2777,6 +2870,63 @@ fun MolaScreen() {
                             selectRatingAnchor = anchor
                             selectRatingOpen = true
                         }) {}
+                    }
+                    if (!showTrash && selectedUris.isNotEmpty()) {
+                        val selectedItemsForActions = visibleItems.filter { it.uri in selectedUris }
+                        val allFavorite = selectedItemsForActions.isNotEmpty() &&
+                            selectedItemsForActions.all { it.uri in favorites }
+                        MenuRow(
+                            if (allFavorite) "Unfavorite Selected" else "Favorite Selected",
+                            false,
+                            icon = {
+                                HeartIcon(AppTheme.text, Modifier.size(17.dp), filled = allFavorite)
+                            }
+                        ) {
+                            favorites = if (allFavorite) {
+                                favorites - selectedUris
+                            } else {
+                                favorites + selectedUris
+                            }
+                            selectMenuOpen = false
+                        }
+                        val allHidden = selectedItemsForActions.isNotEmpty() &&
+                            selectedItemsForActions.all {
+                                it.vaultId != null || it.uriString in hiddenKeys
+                            }
+                        MenuRow(
+                            if (allHidden) "Unhide Selected" else "Hide Selected",
+                            false,
+                            icon = {
+                                EyeOffIcon(AppTheme.text, Modifier.size(17.dp))
+                            }
+                        ) {
+                            selectMenuOpen = false
+                            toggleHideSelected(selectedItemsForActions, hide = !allHidden)
+                        }
+                        MenuRow("Copy Selected", false, icon = {
+                            CopyIcon(AppTheme.text, Modifier.size(17.dp))
+                        }) {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val first = selectedItemsForActions.firstOrNull()
+                            if (first != null) {
+                                val clip = ClipData.newUri(
+                                    context.contentResolver,
+                                    displayMolaName(first.name),
+                                    first.uri
+                                )
+                                selectedItemsForActions.drop(1).forEach { item ->
+                                    clip.addItem(ClipData.Item(item.uri))
+                                }
+                                clipboard.setPrimaryClip(clip)
+                            }
+                            selectMenuOpen = false
+                        }
+                        MenuRow("Duplicate Selected", false, icon = {
+                            StackIcon(AppTheme.text, Modifier.size(17.dp))
+                        }) {
+                            selectMenuOpen = false
+                            duplicateSelected(selectedItemsForActions)
+                        }
                     }
                     MenuRow("Deselect All", false, icon = {
                         CloseIcon(AppTheme.text, Modifier.size(15.dp))
