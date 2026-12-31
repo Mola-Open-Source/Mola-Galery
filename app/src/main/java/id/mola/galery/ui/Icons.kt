@@ -494,15 +494,15 @@ fun LivePhotoIcon(color: Color, modifier: Modifier = Modifier) {
             center = center,
             style = Stroke(width = strokeWidth)
         )
-        repeat(28) { index ->
+        repeat(24) { index ->
             drawArc(
                 color = color,
-                startAngle = index * (360f / 28f) - 3.5f,
-                sweepAngle = 7f,
+                startAngle = index * (360f / 24f) - 1.25f,
+                sweepAngle = 2.5f,
                 useCenter = false,
                 topLeft = Offset(center.x - unit * 0.44f, center.y - unit * 0.44f),
                 size = Size(unit * 0.88f, unit * 0.88f),
-                style = Stroke(width = unit * 0.055f, cap = StrokeCap.Round)
+                style = Stroke(width = unit * 0.05f, cap = StrokeCap.Round)
             )
         }
     }
