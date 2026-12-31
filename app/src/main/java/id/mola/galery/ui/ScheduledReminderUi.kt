@@ -40,7 +40,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -471,13 +470,11 @@ fun ScheduledReminderEditor(
                                 error = when {
                                     eventMillis <= now + 30_000L ->
                                         "Choose a date and time in the future."
-                                    offsets.isEmpty() ->
-                                        "Choose at least one reminder in Reminder Configuration."
                                     offsets.any { it > 365L * 24L * 60L } ->
                                         "Reminder Configuration can be at most 365 days before."
                                     offsets.none { eventMillis - it * 60_000L > now } ->
                                         if (existing == null) {
-                                            "Every reminder in Reminder Configuration is already in the past for this date. Choose a later date or change Reminder Configuration in Hidden Settings."
+                                            "The reminder in Reminder Configuration is already in the past for this date. Choose a later date or change Reminder Configuration in Hidden Settings."
                                         } else {
                                             "Every saved reminder is already in the past for this date. Choose a later date."
                                         }
@@ -510,9 +507,6 @@ fun ReminderConfigurationSettings() {
     var defaults by remember { mutableStateOf(ScheduledReminders.loadDefaults(context)) }
 
     fun update(updated: ScheduledReminderDefaults) {
-        val selectedCount = updated.standardOffsetsMinutes.size +
-            if (updated.customEnabled) 1 else 0
-        if (selectedCount == 0) return
         val maxAmount = if (updated.customUnit == 2) 365 else 999
         val safe = updated.copy(
             customAmount = updated.customAmount.coerceIn(1, maxAmount),
@@ -520,15 +514,6 @@ fun ReminderConfigurationSettings() {
         )
         defaults = safe
         ScheduledReminders.saveDefaults(context, safe)
-    }
-
-    fun toggleOffset(offset: Long) {
-        val offsets = if (offset in defaults.standardOffsetsMinutes) {
-            defaults.standardOffsetsMinutes - offset
-        } else {
-            defaults.standardOffsetsMinutes + offset
-        }
-        update(defaults.copy(standardOffsetsMinutes = offsets))
     }
 
     Text(
@@ -546,108 +531,60 @@ fun ReminderConfigurationSettings() {
             .padding(12.dp)
     ) {
         ScheduledEditorLabel("Remind me", compact = true)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    ScheduledChoiceChip(
-                        label = "7 days",
-                        selected = 7L * 24L * 60L in defaults.standardOffsetsMinutes,
-                        modifier = Modifier.weight(1f),
-                        compact = true
-                    ) { toggleOffset(7L * 24L * 60L) }
-                    ScheduledChoiceChip(
-                        label = "3 days",
-                        selected = 3L * 24L * 60L in defaults.standardOffsetsMinutes,
-                        modifier = Modifier.weight(1f),
-                        compact = true
-                    ) { toggleOffset(3L * 24L * 60L) }
-                    ScheduledChoiceChip(
-                        label = "1 day",
-                        selected = 24L * 60L in defaults.standardOffsetsMinutes,
-                        modifier = Modifier.weight(1f),
-                        compact = true
-                    ) { toggleOffset(24L * 60L) }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    ScheduledChoiceChip(
-                        label = "On the day",
-                        selected = 0L in defaults.standardOffsetsMinutes,
-                        modifier = Modifier.weight(2f),
-                        compact = true
-                    ) { toggleOffset(0L) }
-                    ScheduledChoiceChip(
-                        label = "Custom",
-                        selected = defaults.customEnabled,
-                        modifier = Modifier.weight(1f),
-                        compact = true
-                    ) {
-                        update(defaults.copy(customEnabled = !defaults.customEnabled))
-                    }
-                }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val amountMinus = {
+                update(
+                    defaults.copy(
+                        customAmount = (defaults.customAmount - 1)
+                            .coerceAtLeast(1)
+                    )
+                )
             }
-            if (defaults.customEnabled) {
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val amountMinus = {
-                        update(
-                            defaults.copy(
-                                customAmount = (defaults.customAmount - 1)
-                                    .coerceAtLeast(1)
-                            )
-                        )
+            val amountPlus = {
+                val maxAmount = if (defaults.customUnit == 2) 365 else 999
+                update(
+                    defaults.copy(
+                        customAmount = (defaults.customAmount + 1)
+                            .coerceAtMost(maxAmount)
+                    )
+                )
+            }
+            if (maxWidth < 300.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScheduledStepper(
+                        label = "Amount",
+                        value = defaults.customAmount.toString(),
+                        modifier = Modifier.fillMaxWidth(),
+                        compact = true,
+                        onMinus = amountMinus,
+                        onPlus = amountPlus
+                    )
+                    ReminderUnitSelector(
+                        selectedUnit = defaults.customUnit,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { unit ->
+                        update(defaults.copy(customUnit = unit))
                     }
-                    val amountPlus = {
-                        val maxAmount = if (defaults.customUnit == 2) 365 else 999
-                        update(
-                            defaults.copy(
-                                customAmount = (defaults.customAmount + 1)
-                                    .coerceAtMost(maxAmount)
-                            )
-                        )
-                    }
-                    if (maxWidth < 300.dp) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ScheduledStepper(
-                                label = "Amount",
-                                value = defaults.customAmount.toString(),
-                                modifier = Modifier.fillMaxWidth(),
-                                compact = true,
-                                onMinus = amountMinus,
-                                onPlus = amountPlus
-                            )
-                            ReminderUnitSelector(
-                                selectedUnit = defaults.customUnit,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { unit ->
-                                update(defaults.copy(customUnit = unit))
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            ScheduledStepper(
-                                label = "Amount",
-                                value = defaults.customAmount.toString(),
-                                modifier = Modifier.weight(0.92f),
-                                compact = true,
-                                onMinus = amountMinus,
-                                onPlus = amountPlus
-                            )
-                            ReminderUnitSelector(
-                                selectedUnit = defaults.customUnit,
-                                modifier = Modifier.weight(2.08f)
-                            ) { unit ->
-                                update(defaults.copy(customUnit = unit))
-                            }
-                        }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    ScheduledStepper(
+                        label = "Amount",
+                        value = defaults.customAmount.toString(),
+                        modifier = Modifier.weight(0.92f),
+                        compact = true,
+                        onMinus = amountMinus,
+                        onPlus = amountPlus
+                    )
+                    ReminderUnitSelector(
+                        selectedUnit = defaults.customUnit,
+                        modifier = Modifier.weight(2.08f)
+                    ) { unit ->
+                        update(defaults.copy(customUnit = unit))
                     }
                 }
             }
@@ -1062,51 +999,6 @@ private fun ScheduledStepButton(
             lineHeight = 20.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center
-        )
-    }
-}
-
-@Composable
-private fun ScheduledChoiceChip(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier,
-    compact: Boolean = false,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .heightIn(min = if (compact) 33.dp else 38.dp)
-            .alpha(if (selected) 1f else 0.88f)
-            .clip(RoundedCornerShape(50))
-            .background(
-                if (selected) Color(0xFF409CFF)
-                else AppTheme.card2.copy(alpha = 0.72f)
-            )
-            .border(
-                MolaGlass.borderWidth,
-                if (selected) Color(0xFF409CFF)
-                else AppTheme.overlay.copy(alpha = 0.18f),
-                RoundedCornerShape(50)
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .padding(
-                horizontal = if (compact) 12.dp else 8.dp,
-                vertical = if (compact) 5.dp else 7.dp
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else AppTheme.text,
-            fontSize = if (compact) 12.5.sp else 13.sp,
-            lineHeight = if (compact) 15.sp else 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-            maxLines = 2
         )
     }
 }

@@ -37,26 +37,17 @@ enum class ScheduledReminderAction {
 }
 
 data class ScheduledReminderDefaults(
-    val standardOffsetsMinutes: Set<Long>,
-    val customEnabled: Boolean,
     val customAmount: Int,
     val customUnit: Int,
     val action: ScheduledReminderAction
 ) {
-    fun offsetsMinutes(): List<Long> {
-        val customOffset = if (customEnabled) {
-            customAmount.toLong() * when (customUnit) {
-                0 -> 1L
-                1 -> 60L
-                else -> 24L * 60L
-            }
-        } else {
-            null
+    fun offsetsMinutes(): List<Long> = listOf(
+        customAmount.toLong() * when (customUnit) {
+            0 -> 1L
+            1 -> 60L
+            else -> 24L * 60L
         }
-        return (standardOffsetsMinutes + listOfNotNull(customOffset))
-            .distinct()
-            .sortedDescending()
-    }
+    )
 }
 
 data class ScheduledReminderDraft(
@@ -145,23 +136,9 @@ object ScheduledReminders {
 
     fun loadDefaults(context: Context): ScheduledReminderDefaults {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val standardOffsets = setOf(7L * 24L * 60L, 3L * 24L * 60L, 24L * 60L, 0L)
-        val savedOffsets = prefs.getString(KEY_DEFAULT_OFFSETS, null)
-            ?.split(',')
-            ?.mapNotNull { it.toLongOrNull() }
-            ?.filter { it in standardOffsets }
-            ?.toSet()
-        val customEnabled = prefs.getBoolean(KEY_DEFAULT_CUSTOM_ENABLED, false)
-        val offsets = savedOffsets ?: setOf(24L * 60L, 0L)
         val customUnit = prefs.getInt(KEY_DEFAULT_CUSTOM_UNIT, 2).coerceIn(0, 2)
         val maxAmount = if (customUnit == 2) 365 else 999
         return ScheduledReminderDefaults(
-            standardOffsetsMinutes = if (offsets.isEmpty() && !customEnabled) {
-                setOf(24L * 60L, 0L)
-            } else {
-                offsets
-            },
-            customEnabled = customEnabled,
             customAmount = prefs.getInt(KEY_DEFAULT_CUSTOM_AMOUNT, 2)
                 .coerceIn(1, maxAmount),
             customUnit = customUnit,
@@ -174,25 +151,15 @@ object ScheduledReminders {
     }
 
     fun saveDefaults(context: Context, defaults: ScheduledReminderDefaults) {
-        val standardOffsets = setOf(7L * 24L * 60L, 3L * 24L * 60L, 24L * 60L, 0L)
-        val offsets = defaults.standardOffsetsMinutes.filter { it in standardOffsets }.toSet()
         val customUnit = defaults.customUnit.coerceIn(0, 2)
         val maxAmount = if (customUnit == 2) 365 else 999
         val safeDefaults = defaults.copy(
-            standardOffsetsMinutes = if (offsets.isEmpty() && !defaults.customEnabled) {
-                setOf(24L * 60L, 0L)
-            } else {
-                offsets
-            },
             customAmount = defaults.customAmount.coerceIn(1, maxAmount),
             customUnit = customUnit
         )
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putString(
-                KEY_DEFAULT_OFFSETS,
-                safeDefaults.standardOffsetsMinutes.sortedDescending().joinToString(",")
-            )
-            .putBoolean(KEY_DEFAULT_CUSTOM_ENABLED, safeDefaults.customEnabled)
+            .remove(KEY_DEFAULT_OFFSETS)
+            .remove(KEY_DEFAULT_CUSTOM_ENABLED)
             .putInt(KEY_DEFAULT_CUSTOM_AMOUNT, safeDefaults.customAmount)
             .putInt(KEY_DEFAULT_CUSTOM_UNIT, safeDefaults.customUnit)
             .putString(KEY_DEFAULT_ACTION, safeDefaults.action.name)
