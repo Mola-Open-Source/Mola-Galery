@@ -62,6 +62,9 @@ import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.hideMedia
 import id.mola.galery.data.isMolaHideName
+import id.mola.galery.data.isMolaTrashName
+import id.mola.galery.data.lockedAlbumItems
+import id.mola.galery.data.MolaVault
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.loadMediaRatings
 import id.mola.galery.data.saveMediaRatings
@@ -316,29 +319,89 @@ private fun ViewerScreen(intent: Intent, uri: Uri, onClose: () -> Unit) {
         mutableStateOf(prefs.getStringSet("hidden", emptySet())!!.map { Uri.parse(it) }.toSet())
     }
     var pendingHide by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingSystemDelete by remember {
+        mutableStateOf<Pair<MediaItem, () -> Unit>?>(null)
+    }
+    var pendingVaultIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val scope = rememberCoroutineScope()
-    fun applyToggleHidden(item: MediaItem) {
+    val deleteLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val ids = pendingVaultIds
+        val done = pendingSystemDelete?.second
+        pendingVaultIds = emptyList()
+        pendingSystemDelete = null
+        scope.launch {
+            val finished = withContext(Dispatchers.IO) {
+                if (result.resultCode == android.app.Activity.RESULT_OK) {
+                    MolaVault.activatePending(context, ids)
+                } else {
+                    MolaVault.rollbackPending(context, ids)
+                }
+            }
+            if (finished && result.resultCode == android.app.Activity.RESULT_OK) {
+                done?.invoke()
+            }
+        }
+    }
+    LaunchedEffect(pendingSystemDelete) {
+        val pending = pendingSystemDelete ?: return@LaunchedEffect
+        if (android.os.Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        pendingVaultIds = withContext(Dispatchers.IO) {
+            MolaVault.pendingIdsForUris(context, listOf(pending.first.uri))
+        }
+        val request = runCatching {
+            android.provider.MediaStore.createDeleteRequest(
+                context.contentResolver,
+                listOf(pending.first.uri)
+            )
+        }.getOrNull() ?: return@LaunchedEffect
+        deleteLauncher.launch(
+            androidx.activity.result.IntentSenderRequest.Builder(
+                request.intentSender
+            ).build()
+        )
+    }
+    var pendingHideDone by remember { mutableStateOf<(() -> Unit)?>(null) }
+    fun applyToggleHidden(item: MediaItem, onDone: () -> Unit = {}) {
         val currentlyHidden = item.uri in hiddenUris || isMolaHideName(item.name)
         scope.launch {
             val changed = withContext(Dispatchers.IO) {
-                if (currentlyHidden) unhideMedia(context, item) else hideMedia(context, item)
+                if (lockedAlbumItems(context, listOf(item)).isNotEmpty()) {
+                    false
+                } else if (currentlyHidden) {
+                    unhideMedia(context, item)
+                } else {
+                    hideMedia(context, item)
+                }
             }
-            hiddenUris = if (currentlyHidden) {
-                if (changed) hiddenUris - item.uri else hiddenUris
-            } else {
-                hiddenUris + item.uri
+            if (changed) {
+                hiddenUris = if (currentlyHidden) {
+                    hiddenUris - item.uri
+                } else {
+                    hiddenUris + item.uri
+                }
+                prefs.edit()
+                    .putStringSet("hidden", hiddenUris.map { it.toString() }.toSet())
+                    .commit()
+                onDone()
+            } else if (!currentlyHidden && MolaCode.encryptionEnabled(context)) {
+                val pending = withContext(Dispatchers.IO) {
+                    MolaVault.pendingIdsForUris(context, listOf(item.uri))
+                }
+                if (pending.isNotEmpty()) {
+                    pendingSystemDelete = item to onDone
+                }
             }
-            prefs.edit()
-                .putStringSet("hidden", hiddenUris.map { it.toString() }.toSet())
-                .apply()
         }
     }
-    fun toggleHidden(item: MediaItem) {
+    fun toggleHidden(item: MediaItem, onDone: () -> Unit = {}) {
         val currentlyHidden = item.uri in hiddenUris || isMolaHideName(item.name)
         if (!currentlyHidden && MolaCode.encryptionEnabled(context) && !MolaCodeSession.unlocked) {
             pendingHide = item
+            pendingHideDone = onDone
         } else {
-            applyToggleHidden(item)
+            applyToggleHidden(item, onDone)
         }
     }
     BackHandler { onClose() }
@@ -377,7 +440,11 @@ private fun ViewerScreen(intent: Intent, uri: Uri, onClose: () -> Unit) {
                         .apply()
                 },
                 hiddenUris = hiddenUris,
-                onToggleHidden = { item -> toggleHidden(item) },
+                inTrash = current.first.getOrNull(current.second)?.trashed == true ||
+                    isMolaTrashName(
+                        current.first.getOrNull(current.second)?.name.orEmpty()
+                    ),
+                onToggleHidden = { item, onDone -> toggleHidden(item, onDone) },
                 onBack = onClose
             )
         }
@@ -387,10 +454,15 @@ private fun ViewerScreen(intent: Intent, uri: Uri, onClose: () -> Unit) {
                 title = "Mola Code",
                 message = "Enter your Mola Code to encrypt this file.",
                 onUnlocked = {
+                    val done = pendingHideDone
                     pendingHide = null
-                    applyToggleHidden(hideItem)
+                    pendingHideDone = null
+                    applyToggleHidden(hideItem) { done?.invoke() }
                 },
-                onCancel = { pendingHide = null }
+                onCancel = {
+                    pendingHide = null
+                    pendingHideDone = null
+                }
             )
         }
     }
@@ -442,6 +514,7 @@ private fun resolveViewerItems(
     var album = ""
     var ownerPackage = ""
     var modifiedSeconds = 0L
+    var trashed = isMolaTrashName(name)
     runCatching {
         context.contentResolver.query(
             uri,
@@ -491,10 +564,18 @@ private fun resolveViewerItems(
         runCatching {
             context.contentResolver.query(
                 uri,
-                arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME),
+                arrayOf(
+                    MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                    MediaStore.MediaColumns.IS_TRASHED
+                ),
                 null, null, null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) ownerPackage = cursor.getString(0).orEmpty()
+                if (cursor.moveToFirst()) {
+                    ownerPackage = cursor.getString(0).orEmpty()
+                    if (!cursor.isNull(1) && cursor.getInt(1) != 0) {
+                        trashed = true
+                    }
+                }
             }
         }
     }
@@ -517,7 +598,8 @@ private fun resolveViewerItems(
         heightPx = heightPx,
         ownerPackage = ownerPackage,
         modifiedSeconds = modifiedSeconds,
-        sizeBytes = sizeBytes
+        sizeBytes = sizeBytes,
+        trashed = trashed
     )
     val permissions = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(
@@ -534,7 +616,9 @@ private fun resolveViewerItems(
     val hasPermission = permissions.any { permission ->
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     }
-    if (!hasPermission || isMolaHideName(name)) return listOf(single) to 0
+    if (!hasPermission || isMolaHideName(name) || trashed) {
+        return listOf(single) to 0
+    }
     val hiddenUris = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         .getStringSet("hidden", emptySet()).orEmpty()
     val library = loadMedia(context).orEmpty()

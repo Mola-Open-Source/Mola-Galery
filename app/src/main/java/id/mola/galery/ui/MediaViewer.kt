@@ -175,6 +175,8 @@ import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
 import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.isMolaHideName
+import id.mola.galery.data.isMolaTrashName
 import id.mola.galery.data.LivePhotoInfo
 import id.mola.galery.data.LivePhotoSupport
 import id.mola.galery.data.loadCachedInsights
@@ -269,7 +271,7 @@ fun MediaViewer(
     hiddenUris: Set<Uri>,
     scheduledUris: Set<String> = emptySet(),
     onScheduleReminder: (MediaItem) -> Unit = {},
-    onToggleHidden: (MediaItem) -> Unit,
+    onToggleHidden: (MediaItem, () -> Unit) -> Unit,
     inTrash: Boolean = false,
     onBack: () -> Unit
 ) {
@@ -282,6 +284,16 @@ fun MediaViewer(
     ) { viewerItems.size }
     val currentPage = pagerState.currentPage.coerceIn(0, viewerItems.lastIndex)
     val currentItem = viewerItems[currentPage]
+    val stableCurrentUri = if (currentItem.vaultId != null) {
+        Uri.Builder()
+            .scheme("mola-vault")
+            .authority(currentItem.vaultId)
+            .appendPath(currentItem.name)
+            .build()
+    } else {
+        currentItem.uri
+    }
+    val stableCurrentKey = stableCurrentUri.toString()
     LaunchedEffect(currentPage) {
         val indexes = (currentPage - 1..currentPage + 1)
             .filter { it in viewerItems.indices }
@@ -300,8 +312,14 @@ fun MediaViewer(
         }
     }
     LaunchedEffect(currentItem.uri) {
-        recordRecentMedia(context, RECENTLY_VIEWED_KEY, listOf(currentItem.uri))
-        onRecentMediaChanged()
+        if (currentItem.vaultId == null && !inTrash &&
+            currentItem.uri !in hiddenUris &&
+            !isMolaHideName(currentItem.name) &&
+            !isMolaTrashName(currentItem.name)
+        ) {
+            recordRecentMedia(context, RECENTLY_VIEWED_KEY, listOf(currentItem.uri))
+            onRecentMediaChanged()
+        }
     }
     var pagerLocked by remember(currentItem.uri) { mutableStateOf(false) }
     var panoramaMetadata by remember(currentItem.uri) {
@@ -415,12 +433,12 @@ fun MediaViewer(
     var ellipsisMenuOpen by remember { mutableStateOf(false) }
     var ratingPopupOpen by remember { mutableStateOf(false) }
     var locationPickerOpen by remember { mutableStateOf(false) }
-    val currentRating = mediaRatings[currentItem.uriString] ?: 0
+    val currentRating = mediaRatings[stableCurrentKey] ?: 0
     fun setCurrentRating(rating: Int) {
         val updated = if (rating in 1..5) {
-            mediaRatings + (currentItem.uriString to rating)
+            mediaRatings + (stableCurrentKey to rating)
         } else {
-            mediaRatings - currentItem.uriString
+            mediaRatings - stableCurrentKey
         }
         onMediaRatingsChange(updated)
     }
@@ -544,14 +562,34 @@ fun MediaViewer(
     var hourText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.HOUR_OF_DAY).toString()) }
     var minuteText by remember(currentItem.uri) { mutableStateOf(initialCalendar.get(Calendar.MINUTE).toString()) }
     val scope = rememberCoroutineScope()
+    suspend fun resolveActionItem(item: MediaItem): MediaItem? {
+        val resolved = withContext(Dispatchers.IO) {
+            MolaVault.materializeItem(context, item)
+        }
+        if (resolved == null) {
+            pendingConfirm = GlassConfirm(
+                title = "Could Not Prepare File",
+                message = "The encrypted file could not be prepared. Nothing was changed.",
+                confirmLabel = "OK",
+                destructive = false
+            ) {}
+        }
+        return resolved
+    }
     fun startQrCheck(targetItem: MediaItem) {
         if (targetItem.video) return
         checkingQrCode = true
         qrCodeResults = null
         qrCodeItemUri = targetItem.uri
         scope.launch {
+            val resolved = resolveActionItem(targetItem)
+            if (resolved == null) {
+                checkingQrCode = false
+                qrCodeItemUri = null
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
-                runCatching { checkQrCodes(context, targetItem) }
+                runCatching { checkQrCodes(context, resolved) }
                     .getOrDefault(emptyList())
             }
             if (qrCodeItemUri == targetItem.uri) {
@@ -569,12 +607,18 @@ fun MediaViewer(
         qrCodeItemUri = targetItem.uri
         val token = ++holdCheckToken
         scope.launch {
+            val resolved = resolveActionItem(targetItem)
+            if (resolved == null) {
+                holdChecking = false
+                qrCodeItemUri = null
+                return@launch
+            }
             val qrDeferred = async(Dispatchers.IO) {
-                runCatching { checkQrCodes(context, targetItem) }
+                runCatching { checkQrCodes(context, resolved) }
                     .getOrDefault(emptyList())
             }
             val textDeferred = async(Dispatchers.IO) {
-                runCatching { id.mola.galery.data.extractText(context, targetItem) }
+                runCatching { id.mola.galery.data.extractText(context, resolved) }
                     .getOrDefault("")
             }
             val qrResult = qrDeferred.await()
@@ -677,7 +721,7 @@ fun MediaViewer(
         )
     }
     val initialInfoMetadata = remember(currentItem.uri) {
-        mediaInfoMetadataFor(context, currentItem.uri)
+        mediaInfoMetadataFor(context, stableCurrentUri)
     }
     var infoLocationText by remember(currentItem.uri) {
         mutableStateOf(initialInfoMetadata.location)
@@ -696,7 +740,7 @@ fun MediaViewer(
     ) {
         saveMediaInfoMetadata(
             context,
-            currentItem.uri,
+            stableCurrentUri,
             MediaInfoMetadata(
                 location = location,
                 latitude = point?.first,
@@ -941,10 +985,11 @@ fun MediaViewer(
             showLocationInPill = true
         }
     }
-    LaunchedEffect(currentItem.uri) {
+    LaunchedEffect(currentItem.uri, infoOpen) {
+        if (!infoOpen) return@LaunchedEffect
         delay(700)
         val point = withContext(Dispatchers.IO) {
-            loadCachedLocation(context, currentItem.uri.toString())
+            loadCachedLocation(context, stableCurrentKey)
                 ?: readMediaLocation(context, currentItem)
         }
         exifLocationPoint = point
@@ -987,14 +1032,23 @@ fun MediaViewer(
         pendingVaultIds = emptyList()
         if (pendingIds.isNotEmpty()) {
             scope.launch {
-                withContext(Dispatchers.IO) {
+                val done = withContext(Dispatchers.IO) {
                     if (result.resultCode == Activity.RESULT_OK) {
                         MolaVault.activatePending(context, pendingIds)
                     } else {
                         MolaVault.rollbackPending(context, pendingIds)
                     }
                 }
-                if (result.resultCode == Activity.RESULT_OK) onBack()
+                if (done && result.resultCode == Activity.RESULT_OK) {
+                    onBack()
+                } else if (!done) {
+                    pendingConfirm = GlassConfirm(
+                        title = "Action Not Finished",
+                        message = "The encrypted item was kept safe because the original file is still present.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
+                }
             }
         } else if (result.resultCode == Activity.RESULT_OK) {
             onBack()
@@ -1002,15 +1056,40 @@ fun MediaViewer(
     }
     fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
         val specific = specificMediaStoreUris(remaining)
-        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) return
+        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) {
+            pendingConfirm = GlassConfirm(
+                title = "Action Not Finished",
+                message = "This item could not be changed. It was kept safe.",
+                confirmLabel = "OK",
+                destructive = false
+            ) {}
+            return
+        }
         pendingVaultIds = MolaVault.pendingIdsForUris(context, specific)
+        val pendingUris = MolaVault.pendingUrisForIds(context, pendingVaultIds)
+            .filter { it in specific }
+        val requestUris = when {
+            permanent -> specific
+            pendingUris.isNotEmpty() -> pendingUris
+            else -> specific
+        }
         val request = runCatching {
-            if (permanent || pendingVaultIds.isNotEmpty()) {
-                MediaStore.createDeleteRequest(context.contentResolver, specific)
+            if (permanent || pendingUris.isNotEmpty()) {
+                MediaStore.createDeleteRequest(context.contentResolver, requestUris)
             } else {
-                MediaStore.createTrashRequest(context.contentResolver, specific, true)
+                MediaStore.createTrashRequest(context.contentResolver, requestUris, true)
             }
-        }.getOrNull() ?: return
+        }.getOrNull()
+        if (request == null) {
+            pendingVaultIds = emptyList()
+            pendingConfirm = GlassConfirm(
+                title = "Action Not Finished",
+                message = "The system could not prepare this change.",
+                confirmLabel = "OK",
+                destructive = false
+            ) {}
+            return
+        }
         maybeOfferManageMedia {
             deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
         }
@@ -1067,7 +1146,21 @@ fun MediaViewer(
                     maybeOfferManageMedia {
                         deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                     }
+                } else {
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Restore",
+                        message = "This item is still in Recently Deleted.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
                 }
+            } else if (remaining.isNotEmpty()) {
+                pendingConfirm = GlassConfirm(
+                    title = "Could Not Restore",
+                    message = "This item is still in Recently Deleted.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
             }
         }
     }
@@ -1347,9 +1440,9 @@ fun MediaViewer(
                                                 indication = null
                                             ) {
                                                 if (adjustOpen) {
-                                                    adjustOpen = false
+                                                    val targetItem = currentItem
                                                     scope.launch {
-                                                        withContext(Dispatchers.IO) {
+                                                        val done = withContext(Dispatchers.IO) {
                                                             runCatching {
                                                                 val calendar = Calendar.getInstance().apply {
                                                                     set(
@@ -1366,23 +1459,41 @@ fun MediaViewer(
                                                                         0
                                                                     )
                                                                 }
-                                                                val values = ContentValues().apply {
-                                                                    put(
-                                                                        MediaStore.MediaColumns.DATE_TAKEN,
+                                                                if (targetItem.vaultId != null) {
+                                                                    MolaVault.updateEntryDateTaken(
+                                                                        context,
+                                                                        targetItem.vaultId,
                                                                         calendar.timeInMillis
                                                                     )
-                                                                    put(
-                                                                        MediaStore.MediaColumns.DATE_MODIFIED,
-                                                                        calendar.timeInMillis / 1000
-                                                                    )
+                                                                } else {
+                                                                    val values = ContentValues().apply {
+                                                                        put(
+                                                                            MediaStore.MediaColumns.DATE_TAKEN,
+                                                                            calendar.timeInMillis
+                                                                        )
+                                                                        put(
+                                                                            MediaStore.MediaColumns.DATE_MODIFIED,
+                                                                            calendar.timeInMillis / 1000
+                                                                        )
+                                                                    }
+                                                                    context.contentResolver.update(
+                                                                        targetItem.uri,
+                                                                        values,
+                                                                        null,
+                                                                        null
+                                                                    ) > 0
                                                                 }
-                                                                context.contentResolver.update(
-                                                                    currentItem.uri,
-                                                                    values,
-                                                                    null,
-                                                                    null
-                                                                )
-                                                            }
+                                                            }.getOrDefault(false)
+                                                        }
+                                                        if (done) {
+                                                            adjustOpen = false
+                                                        } else {
+                                                            pendingConfirm = GlassConfirm(
+                                                                title = "Could Not Adjust Date",
+                                                                message = "The date was not changed.",
+                                                                confirmLabel = "OK",
+                                                                destructive = false
+                                                            ) {}
                                                         }
                                                     }
                                                 } else {
@@ -1982,9 +2093,20 @@ fun MediaViewer(
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                 val target = currentItem
                                 scope.launch {
+                                    val resolved = resolveActionItem(target)
+                                        ?: return@launch
                                     val preparedUri = runCatching {
-                                        prepareShareUris(context, listOf(target.uri))
-                                    }.getOrNull()?.firstOrNull() ?: return@launch
+                                        prepareShareUris(context, listOf(resolved.uri))
+                                    }.getOrNull()?.firstOrNull()
+                                    if (preparedUri == null) {
+                                        pendingConfirm = GlassConfirm(
+                                            title = "Could Not Share",
+                                            message = "This item could not be prepared. Nothing was shared.",
+                                            confirmLabel = "OK",
+                                            destructive = false
+                                        ) {}
+                                        return@launch
+                                    }
                                     recordRecentMedia(
                                         context,
                                         RECENTLY_SHARED_KEY,
@@ -2024,8 +2146,8 @@ fun MediaViewer(
                                 .size(54.dp)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     onFavoritesChange(
-                                        if (currentItem.uri in favorites) favorites - currentItem.uri
-                                        else favorites + currentItem.uri
+                                        if (stableCurrentUri in favorites) favorites - stableCurrentUri
+                                        else favorites + stableCurrentUri
                                     )
                                 },
                             contentAlignment = Alignment.Center
@@ -2033,7 +2155,7 @@ fun MediaViewer(
                             HeartIcon(
                                 color = Color.White,
                                 modifier = Modifier.size(23.dp),
-                                filled = currentItem.uri in favorites
+                                filled = stableCurrentUri in favorites
                             )
                         }
                         Box(
@@ -2058,9 +2180,25 @@ fun MediaViewer(
                                     else Color.Transparent
                                 )
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                    if (!editorOpen) editorItem = currentItem
-                                    editorOpen = !editorOpen
-                                    if (editorOpen) infoOpen = false
+                                    if (inTrash) {
+                                        pendingConfirm = GlassConfirm(
+                                            title = "Restore First",
+                                            message = "Restore this item before editing it.",
+                                            confirmLabel = "OK",
+                                            destructive = false
+                                        ) {}
+                                    } else if (editorOpen) {
+                                        editorOpen = false
+                                    } else {
+                                        val target = currentItem
+                                        scope.launch {
+                                            val resolved = resolveActionItem(target)
+                                                ?: return@launch
+                                            editorItem = resolved
+                                            editorOpen = true
+                                            infoOpen = false
+                                        }
+                                    }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -2078,7 +2216,7 @@ fun MediaViewer(
                                 pendingConfirm = if (inTrash) {
                                     GlassConfirm(
                                         title = "Restore This ${if (currentItem.video) "Video" else "Photo"}?",
-                                        message = "It will return to your library.",
+                                        message = "It will return to where it was before deletion.",
                                         confirmLabel = "Restore",
                                         destructive = false
                                     ) {
@@ -2265,7 +2403,7 @@ fun MediaViewer(
                         .padding(14.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        listOf("Copy", "Duplicate", if (inTrash) "Delete Permanently" else if (currentItem.vaultId != null || currentItem.uri in hiddenUris) "Unhide" else "Hide").forEach { menuLabel ->
+                        listOf("Copy", if (inTrash) "Restore" else "Duplicate", if (inTrash) "Delete Permanently" else if (currentItem.vaultId != null || currentItem.uri in hiddenUris) "Unhide" else "Hide").forEach { menuLabel ->
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -2274,23 +2412,69 @@ fun MediaViewer(
                                         ellipsisMenuOpen = false
                                         when (menuLabel) {
                                             "Copy" -> {
-                                                val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                clipboardManager.setPrimaryClip(ClipData.newUri(context.contentResolver, displayMolaName(currentItem.name), currentItem.uri))
+                                                val target = currentItem
+                                                scope.launch {
+                                                    val resolved = resolveActionItem(target)
+                                                        ?: return@launch
+                                                    val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    clipboardManager.setPrimaryClip(
+                                                        ClipData.newUri(
+                                                            context.contentResolver,
+                                                            displayMolaName(resolved.name),
+                                                            resolved.uri
+                                                        )
+                                                    )
+                                                }
                                             }
-                                            "Duplicate" -> scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    runCatching {
-                                                        val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                                                        val values = ContentValues().apply {
-                                                            put(MediaStore.MediaColumns.DISPLAY_NAME, "Copy of " + displayMolaName(currentItem.name))
-                                                            if (details.mimeType.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
-                                                        }
-                                                        val newUri = context.contentResolver.insert(collectionUri, values)
-                                                        if (newUri != null) {
-                                                            context.contentResolver.openInputStream(currentItem.uri)?.use { input ->
-                                                                context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                            "Restore" -> {
+                                                pendingConfirm = GlassConfirm(
+                                                    title = "Restore This ${if (currentItem.video) "Video" else "Photo"}?",
+                                                    message = "It will return to where it was before deletion.",
+                                                    confirmLabel = "Restore",
+                                                    destructive = false
+                                                ) {
+                                                    restoreWithCode(currentItem)
+                                                }
+                                            }
+                                            "Duplicate" -> {
+                                                val target = currentItem
+                                                scope.launch {
+                                                    val resolved = resolveActionItem(target)
+                                                        ?: return@launch
+                                                    val done = withContext(Dispatchers.IO) {
+                                                        runCatching {
+                                                            val collectionUri = if (resolved.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                                            val values = ContentValues().apply {
+                                                                put(MediaStore.MediaColumns.DISPLAY_NAME, "Copy of " + displayMolaName(resolved.name))
+                                                                if (details.mimeType.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
                                                             }
-                                                        }
+                                                            val newUri = context.contentResolver.insert(collectionUri, values)
+                                                                ?: error("Could not create duplicate")
+                                                            val copiedBytes = try {
+                                                                context.contentResolver.openInputStream(resolved.uri)?.use { input ->
+                                                                    context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                                                        ?: error("Could not open duplicate")
+                                                                } ?: error("Could not read original")
+                                                            } catch (error: Throwable) {
+                                                                context.contentResolver.delete(newUri, null, null)
+                                                                throw error
+                                                            }
+                                                            if (resolved.sizeBytes > 0L &&
+                                                                copiedBytes != resolved.sizeBytes
+                                                            ) {
+                                                                context.contentResolver.delete(newUri, null, null)
+                                                                error("Duplicate was incomplete")
+                                                            }
+                                                            true
+                                                        }.getOrDefault(false)
+                                                    }
+                                                    if (!done) {
+                                                        pendingConfirm = GlassConfirm(
+                                                            title = "Could Not Duplicate",
+                                                            message = "No incomplete copy was kept.",
+                                                            confirmLabel = "OK",
+                                                            destructive = false
+                                                        ) {}
                                                     }
                                                 }
                                             }
@@ -2312,8 +2496,9 @@ fun MediaViewer(
                                                 ) {
                                                     showLockedAlbumMessage(currentItem)
                                                 } else {
-                                                    onToggleHidden(currentItem)
-                                                    onBack()
+                                                    onToggleHidden(currentItem) {
+                                                        onBack()
+                                                    }
                                                 }
                                             }
                                         }
@@ -2324,6 +2509,7 @@ fun MediaViewer(
                                 when (menuLabel) {
                                     "Copy" -> CopyIcon(Color.White, Modifier.size(22.dp))
                                     "Duplicate" -> StackIcon(Color.White, Modifier.size(22.dp))
+                                    "Restore" -> CheckIcon(Color.White, Modifier.size(22.dp))
                                     "Delete Permanently" -> TrashIcon(Color(0xFFFF6B61), Modifier.size(22.dp))
                                     else -> EyeOffIcon(Color.White, Modifier.size(22.dp))
                                 }
@@ -2371,7 +2557,7 @@ fun MediaViewer(
                         }
                     ) {}
                     }
-                    if (currentItem.video) {
+                    if (currentItem.video && !inTrash) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set Live Wallpaper", false, panah = true, icon = {
                             PlayIcon(Color.White, Modifier.size(19.dp))
@@ -2382,6 +2568,7 @@ fun MediaViewer(
                         }) {}
                     }
                     if (!currentItem.video) {
+                        if (!inTrash) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Set as Wallpaper", false, panah = true, icon = {
                             LibraryIcon(Color.White, Modifier.size(19.dp))
@@ -2396,15 +2583,27 @@ fun MediaViewer(
                         }) {
                             ellipsisMenuOpen = false
                             val targetItem = currentItem
-                            val albumPhotos = viewerItems.filter { !it.video && it.album == targetItem.album }
-                            val uris = (listOf(targetItem) + albumPhotos.filter { it.uri != targetItem.uri })
-                                .take(20).map { it.uri }
                             scope.launch {
+                                val resolved = resolveActionItem(targetItem)
+                                    ?: return@launch
+                                val albumPhotos = viewerItems.filter { !it.video && it.album == targetItem.album }
+                                val uris = (listOf(resolved) + albumPhotos.filter { it.uri != targetItem.uri })
+                                    .take(20).map { it.uri }
                                 val ok = withContext(Dispatchers.IO) {
                                     id.mola.galery.data.LiveWallpaper.preparePhoto(context, uris)
                                 }
-                                if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                if (ok) {
+                                    id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                } else {
+                                    pendingConfirm = GlassConfirm(
+                                        title = "Could Not Set Wallpaper",
+                                        message = "The wallpaper could not be prepared.",
+                                        confirmLabel = "OK",
+                                        destructive = false
+                                    ) {}
+                                }
                             }
+                        }
                         }
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Extract Text", false, icon = {
@@ -2416,8 +2615,13 @@ fun MediaViewer(
                             extractedText = null
                             extractedCopied = false
                             scope.launch {
+                                val resolved = resolveActionItem(targetItem)
+                                if (resolved == null) {
+                                    extractingText = false
+                                    return@launch
+                                }
                                 val result = withContext(Dispatchers.IO) {
-                                    runCatching { id.mola.galery.data.extractText(context, targetItem) }
+                                    runCatching { id.mola.galery.data.extractText(context, resolved) }
                                         .getOrDefault("")
                                 }
                                 extractingText = false
@@ -2436,7 +2640,10 @@ fun MediaViewer(
                             ellipsisMenuOpen = false
                             startQrCheck(currentItem)
                         }
-                        if (!inTrash) {
+                        if (!inTrash && currentItem.vaultId == null &&
+                            currentItem.uri !in hiddenUris &&
+                            !isMolaHideName(currentItem.name)
+                        ) {
                             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                             MenuRow("Set Person Name", false, icon = {
                                 PersonIcon(Color.White, Modifier.size(19.dp))
@@ -2463,7 +2670,7 @@ fun MediaViewer(
                             }
                         }
                     }
-                    if (currentItem.video || livePhotoInfo != null) {
+                    if (!inTrash && (currentItem.video || livePhotoInfo != null)) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Save Frame as Photo", false, icon = {
                             LibraryIcon(Color.White, Modifier.size(19.dp))
@@ -2480,10 +2687,17 @@ fun MediaViewer(
                                     targetInfo.durationMs / 2L
                                 else -> 0L
                             }
-                            saveFrameLiveInfo = targetInfo
-                            livePlaying = false
-                            liveHoldPlaying = false
-                            saveFrameItem = currentItem
+                            val targetItem = currentItem
+                            val startMs = saveFrameStartMs
+                            scope.launch {
+                                val resolved = resolveActionItem(targetItem)
+                                    ?: return@launch
+                                saveFrameStartMs = startMs
+                                saveFrameLiveInfo = targetInfo
+                                livePlaying = false
+                                liveHoldPlaying = false
+                                saveFrameItem = resolved
+                            }
                         }
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
@@ -2501,6 +2715,7 @@ fun MediaViewer(
                         ellipsisMenuOpen = false
                         onScheduleReminder(currentItem)
                     }
+                    if (!inTrash) {
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                     MenuRow("Add To", false, panah = true, icon = {
                         LibraryIcon(Color.White, Modifier.size(19.dp))
@@ -2516,6 +2731,7 @@ fun MediaViewer(
                         adjustInfoSubmenuAnchor = anchor
                         adjustInfoSubmenuOpen = true
                     }) {}
+                    }
                 }
             }
 
@@ -2541,12 +2757,23 @@ fun MediaViewer(
                             MenuRow(label, false) {
                                 wallpaperSubmenuOpen = false
                                 ellipsisMenuOpen = false
-                                val targetUri = currentItem.uri
+                                val targetItem = currentItem
                                 scope.launch {
+                                    val resolved = resolveActionItem(targetItem)
+                                        ?: return@launch
                                     val ok = withContext(Dispatchers.IO) {
-                                        id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
+                                        id.mola.galery.data.LiveWallpaper.prepare(context, resolved.uri, loop)
                                     }
-                                    if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                    if (ok) {
+                                        id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                    } else {
+                                        pendingConfirm = GlassConfirm(
+                                            title = "Could Not Set Wallpaper",
+                                            message = "The wallpaper could not be prepared.",
+                                            confirmLabel = "OK",
+                                            destructive = false
+                                        ) {}
+                                    }
                                 }
                             }
                         }
@@ -2555,10 +2782,20 @@ fun MediaViewer(
                             MenuRow(label, false) {
                                 wallpaperSubmenuOpen = false
                                 ellipsisMenuOpen = false
-                                val targetUri = currentItem.uri
+                                val targetItem = currentItem
                                 scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
+                                    val resolved = resolveActionItem(targetItem)
+                                        ?: return@launch
+                                    val ok = withContext(Dispatchers.IO) {
+                                        id.mola.galery.data.StaticWallpaper.set(context, resolved.uri, lock)
+                                    }
+                                    if (!ok) {
+                                        pendingConfirm = GlassConfirm(
+                                            title = "Could Not Set Wallpaper",
+                                            message = "The wallpaper could not be set.",
+                                            confirmLabel = "OK",
+                                            destructive = false
+                                        ) {}
                                     }
                                 }
                             }
@@ -2590,22 +2827,50 @@ fun MediaViewer(
                             MenuRow(targetAlbum, false) {
                                 addToSubmenuOpen = false
                                 ellipsisMenuOpen = false
+                                val targetItem = currentItem
                                 scope.launch {
-                                    withContext(Dispatchers.IO) {
+                                    val resolved = resolveActionItem(targetItem)
+                                        ?: return@launch
+                                    val done = withContext(Dispatchers.IO) {
                                         runCatching {
-                                            val collectionUri = if (currentItem.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                                            val collectionUri = if (resolved.video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                                             val values = ContentValues().apply {
-                                                put(MediaStore.MediaColumns.DISPLAY_NAME, currentItem.name)
+                                                put(MediaStore.MediaColumns.DISPLAY_NAME, displayMolaName(resolved.name))
                                                 if (details.mimeType.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, details.mimeType)
-                                                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/" + targetAlbum)
-                                            }
-                                            val newUri = context.contentResolver.insert(collectionUri, values)
-                                            if (newUri != null) {
-                                                context.contentResolver.openInputStream(currentItem.uri)?.use { input ->
-                                                    context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                                if (Build.VERSION.SDK_INT >= 29) {
+                                                    put(
+                                                        MediaStore.MediaColumns.RELATIVE_PATH,
+                                                        (if (resolved.video) "Movies/" else "Pictures/") + targetAlbum
+                                                    )
                                                 }
                                             }
-                                        }
+                                            val newUri = context.contentResolver.insert(collectionUri, values)
+                                                ?: error("Could not add item")
+                                            val copiedBytes = try {
+                                                context.contentResolver.openInputStream(resolved.uri)?.use { input ->
+                                                    context.contentResolver.openOutputStream(newUri)?.use { output -> input.copyTo(output) }
+                                                        ?: error("Could not open copy")
+                                                } ?: error("Could not read original")
+                                            } catch (error: Throwable) {
+                                                context.contentResolver.delete(newUri, null, null)
+                                                throw error
+                                            }
+                                            if (resolved.sizeBytes > 0L &&
+                                                copiedBytes != resolved.sizeBytes
+                                            ) {
+                                                context.contentResolver.delete(newUri, null, null)
+                                                error("Copy was incomplete")
+                                            }
+                                            true
+                                        }.getOrDefault(false)
+                                    }
+                                    if (!done) {
+                                        pendingConfirm = GlassConfirm(
+                                            title = "Could Not Add Item",
+                                            message = "No incomplete copy was kept.",
+                                            confirmLabel = "OK",
+                                            destructive = false
+                                        ) {}
                                     }
                                 }
                             }
@@ -3038,6 +3303,7 @@ fun MediaViewer(
                     item = pinnedSaveFrameItem,
                     startMs = saveFrameStartMs,
                     livePhotoInfo = saveFrameLiveInfo,
+                    deletePrivateMotionOnDispose = pinnedSaveFrameItem.vaultId != null,
                     onCancel = {
                         saveFrameItem = null
                         saveFrameLiveInfo = null

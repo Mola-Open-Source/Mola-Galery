@@ -35,8 +35,8 @@ fun setAlbumLocked(
     context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         .edit()
         .putStringSet(LOCKED_ALBUMS_KEY, updated)
-        .apply()
-    return updated
+        .commit()
+    return loadLockedAlbums(context)
 }
 
 fun isAlbumKeyLocked(
@@ -56,13 +56,12 @@ fun isAlbumLocked(context: Context, album: String, albumId: Long): Boolean =
     isAlbumKeyLocked(loadLockedAlbums(context), album, albumId)
 
 fun isMediaInLockedAlbum(context: Context, item: MediaItem): Boolean =
-    item.vaultId == null && isAlbumLocked(context, item.album, item.albumId)
+    isAlbumLocked(context, item.album, item.albumId)
 
 fun lockedAlbumItems(context: Context, items: List<MediaItem>): List<MediaItem> {
     val lockedAlbums = loadLockedAlbums(context)
     if (lockedAlbums.isEmpty()) return emptyList()
     return items.filter { item ->
-        item.vaultId == null &&
-            isAlbumKeyLocked(lockedAlbums, item.album, item.albumId)
+        isAlbumKeyLocked(lockedAlbums, item.album, item.albumId)
     }
 }

@@ -553,18 +553,19 @@ fun MolaCodeSettings(onMediaChanged: () -> Unit = {}) {
         pendingEncryptUris = emptyList()
         settingsScope.launch {
             val approved = result.resultCode == Activity.RESULT_OK
-            withContext(Dispatchers.IO) {
+            val finished = withContext(Dispatchers.IO) {
                 if (approved) {
-                    MolaVault.activatePending(context, ids)
-                    removeHiddenPreferenceUris(context, uris)
+                    val activated = MolaVault.activatePending(context, ids)
+                    if (activated) removeHiddenPreferenceUris(context, uris)
+                    activated
                 } else {
                     MolaVault.rollbackPending(context, ids)
                 }
             }
             finishEncryptMessage(
                 total = total,
-                encrypted = doneBefore + if (approved) uris.size else 0,
-                failed = failedBefore + if (approved) 0 else uris.size
+                encrypted = doneBefore + if (approved && finished) uris.size else 0,
+                failed = failedBefore + if (approved && finished) 0 else uris.size
             )
         }
     }
@@ -597,8 +598,11 @@ fun MolaCodeSettings(onMediaChanged: () -> Unit = {}) {
                 null
             }
             if (request == null) {
-                withContext(Dispatchers.IO) {
+                val rolledBack = withContext(Dispatchers.IO) {
                     MolaVault.rollbackPending(context, result.pendingIds)
+                }
+                if (!rolledBack) {
+                    encryptMessageFailed = true
                 }
                 finishEncryptMessage(
                     result.total,
@@ -646,14 +650,20 @@ fun MolaCodeSettings(onMediaChanged: () -> Unit = {}) {
         }
     }
 
-    fun setSwitch(key: String, value: Boolean) {
+    fun setSwitch(key: String, value: Boolean): Boolean {
+        val saved = prefs.edit().putBoolean(key, value).commit()
+        if (!saved) {
+            encryptMessageFailed = true
+            encryptMessage = "The setting could not be saved."
+            return false
+        }
         when (key) {
             "mola_code_app" -> appLock = value
             "mola_code_hidden" -> hiddenLock = value
             "mola_code_trash" -> trashLock = value
             "mola_code_encrypt" -> encrypt = value
         }
-        prefs.edit().putBoolean(key, value).commit()
+        return true
     }
 
     fun toggle(key: String, value: Boolean) {
@@ -686,6 +696,31 @@ fun MolaCodeSettings(onMediaChanged: () -> Unit = {}) {
                         pendingEncryptTotal = total
                         padMode = MolaCodeMode.EncryptExisting
                     }
+                }
+            }
+            return
+        }
+        if (value && encrypt &&
+            (key == "mola_code_hidden" || key == "mola_code_trash")
+        ) {
+            encryptBusy = true
+            settingsScope.launch {
+                val total = withContext(Dispatchers.IO) {
+                    plainHiddenAndTrashItems(context)?.size
+                }
+                encryptBusy = false
+                if (total == null) {
+                    encryptMessageFailed = true
+                    encryptMessage =
+                        "Hidden and Recently Deleted could not be checked."
+                } else if (total == 0) {
+                    setSwitch(key, true)
+                } else if (MolaCodeSession.unlocked) {
+                    if (setSwitch(key, true)) startEncryptExisting(total)
+                } else {
+                    pendingEncryptTotal = total
+                    padMode = MolaCodeMode.EncryptExisting
+                    setSwitch(key, true)
                 }
             }
             return

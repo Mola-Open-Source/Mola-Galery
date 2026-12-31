@@ -341,10 +341,19 @@ object ScheduledReminders {
     fun isProtected(context: Context, uriString: String): Boolean {
         val uri = Uri.parse(uriString)
         if (uri.scheme == "mola-vault") return true
-        val hidden = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-            .getStringSet("hidden", emptySet()).orEmpty()
-        if (uriString in hidden) return true
+        val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        val privateUris = listOf("hidden", "mola_trash").flatMap { key ->
+            prefs.getStringSet(key, emptySet()).orEmpty()
+                .map { canonicalHiddenUri(it).toString() }
+        }.toSet()
+        if (canonicalHiddenUri(uriString).toString() in privateUris) return true
         if (uri.scheme != "content") return false
+        val displayName = storedMediaValue(
+            context,
+            uri,
+            MediaStore.MediaColumns.DISPLAY_NAME
+        ).orEmpty()
+        if (isMolaHideName(displayName) || isMolaTrashName(displayName)) return true
         return runCatching {
             context.contentResolver.query(
                 uri,

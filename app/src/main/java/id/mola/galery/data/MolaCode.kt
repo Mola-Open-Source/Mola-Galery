@@ -23,6 +23,8 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -462,6 +464,7 @@ data class VaultEntry(
 object MolaVault {
     private const val CHUNK_SIZE = 1024 * 1024
     private val indexLock = Any()
+    private val materializeLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
     private val magic = "MOLAVLT1".toByteArray(Charsets.UTF_8)
 
     @Volatile
@@ -583,18 +586,35 @@ object MolaVault {
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
         cipher.updateAAD("MolaVaultIndexV1".toByteArray(Charsets.UTF_8))
         val encrypted = cipher.doFinal(plain)
-        val temp = File(vaultDir(context), "index.tmp")
-        temp.outputStream().use { output ->
-            output.write(magic)
-            output.write(iv)
-            output.write(encrypted)
-            output.flush()
-            output.fd.sync()
-        }
-        val target = indexFile(context)
-        if (!temp.renameTo(target)) {
-            if (target.exists()) target.delete()
-            check(temp.renameTo(target))
+        val temp = File(
+            vaultDir(context),
+            "index." + UUID.randomUUID().toString() + ".tmp"
+        )
+        try {
+            temp.outputStream().use { output ->
+                output.write(magic)
+                output.write(iv)
+                output.write(encrypted)
+                output.flush()
+                output.fd.sync()
+            }
+            val target = indexFile(context)
+            runCatching {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }.getOrElse {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
         }
     }
 
@@ -604,7 +624,9 @@ object MolaVault {
     private fun loadEntriesStrict(context: Context): List<VaultEntry>? {
         val key = MolaCodeSession.vaultKey ?: return null
         val file = indexFile(context)
-        if (!file.isFile) return emptyList()
+        if (!file.isFile) {
+            return if (hasEncryptedEntries(context)) null else emptyList()
+        }
         return runCatching {
             val bytes = file.readBytes()
             check(bytes.size > magic.size + 12 + 16)
@@ -654,7 +676,9 @@ object MolaVault {
         transform: (List<VaultEntry>) -> List<VaultEntry>
     ) {
         synchronized(indexLock) {
-            encryptIndex(context, transform(loadEntries(context)))
+            val entries = loadEntriesStrict(context)
+                ?: error("vault index unreadable")
+            encryptIndex(context, transform(entries))
         }
     }
 
@@ -833,13 +857,19 @@ object MolaVault {
 
     fun encryptItem(context: Context, item: MediaItem, kind: String): Pair<String, Uri?>? {
         if (!MolaCodeSession.unlocked) return null
+        if (loadEntriesStrict(context) == null) return null
         val id = UUID.randomUUID().toString()
         val temp = File(vaultDir(context), "$id.tmp")
         val target = entryFile(context, id)
+        var originalDeleted = false
+        var indexSaved = false
         return runCatching {
             val (sha256, plainLength) = context.contentResolver.openInputStream(item.uri)?.use { input ->
                 temp.outputStream().use { output ->
-                    encryptStream(input, output)
+                    val result = encryptStream(input, output)
+                    output.flush()
+                    output.fd.sync()
+                    result
                 }
             } ?: error("cannot read media")
             val verifiedSha = temp.inputStream().use { input ->
@@ -859,41 +889,6 @@ object MolaVault {
                 "hidden"
             } else {
                 ""
-            }
-            val existing = loadEntries(context).firstOrNull {
-                it.kind == kind && it.sizeBytes == plainLength &&
-                    it.sha256 == sha256 && entryFile(context, it.id).isFile
-            }
-            if (existing != null) {
-                temp.delete()
-                if (existing.restoreKind != restoreKind) {
-                    updateEntries(context) { entries -> entries.map {
-                            if (it.id == existing.id) {
-                                it.copy(restoreKind = restoreKind)
-                            } else {
-                                it
-                            }
-                        }
-                    }
-                }
-                val owned = Build.VERSION.SDK_INT < 30 ||
-                    item.ownerPackage == context.packageName || canManageMedia(context)
-                val deleted = owned && runCatching {
-                    context.contentResolver.delete(item.uri, null, null) > 0
-                }.getOrDefault(false)
-                val stillReadable = deleted &&
-                    (readableMediaLength(context, item.uri) ?: 0L) > 0L
-                return@runCatching if (deleted && !stillReadable) {
-                    removeRescuePreferenceUris(context, listOf(item.uri))
-                    existing.id to null
-                } else {
-                    pendingFile(context, existing.id).writeText(item.uri.toString())
-                    updateEntries(context) { entries -> entries.map {
-                            if (it.id == existing.id) it.copy(pending = true) else it
-                        }
-                    }
-                    existing.id to item.uri
-                }
             }
             check(temp.renameTo(target))
             val (relativePath, mimeType) = mediaDetails(context, item)
@@ -916,8 +911,9 @@ object MolaVault {
                 pending = true,
                 restoreKind = restoreKind
             )
-            updateEntries(context) { entries -> entries + entry }
             pendingFile(context, id).writeText(item.uri.toString())
+            updateEntries(context) { entries -> entries + entry }
+            indexSaved = true
             val owned = Build.VERSION.SDK_INT < 30 ||
                 item.ownerPackage == context.packageName || canManageMedia(context)
             val deleteReturned = owned && runCatching {
@@ -926,6 +922,8 @@ object MolaVault {
             val deleted = deleteReturned &&
                 (readableMediaLength(context, item.uri) ?: 0L) <= 0L
             if (deleted) {
+                originalDeleted = true
+                removeRescuePreferenceUris(context, listOf(item.uri))
                 pendingFile(context, id).delete()
                 updateEntries(context) { entries -> entries.map {
                         if (it.id == id) it.copy(pending = false) else it
@@ -937,52 +935,175 @@ object MolaVault {
             }
         }.getOrElse {
             temp.delete()
-            target.delete()
-            pendingFile(context, id).delete()
-            runCatching {
-                if (MolaCodeSession.unlocked) {
-                    updateEntries(context) { entries -> entries.filterNot { entry -> entry.id == id } }
+            if (originalDeleted) {
+                return@getOrElse id to null
+            }
+            val originalReadable =
+                (readableMediaLength(context, item.uri) ?: 0L) > 0L
+            if (indexSaved && !originalReadable && target.isFile) {
+                return@getOrElse id to null
+            }
+            if (indexSaved) {
+                val indexRemoved = runCatching {
+                    updateEntries(context) { entries ->
+                        entries.filterNot { entry -> entry.id == id }
+                    }
+                    true
+                }.getOrDefault(false)
+                if (!indexRemoved) {
+                    return@getOrElse id to item.uri
                 }
             }
+            target.delete()
+            pendingFile(context, id).delete()
+            null
+        }
+    }
+
+    fun entryKind(context: Context, id: String): String? {
+        if (!MolaCodeSession.unlocked) return null
+        return loadEntriesStrict(context)?.firstOrNull { it.id == id }?.kind
+    }
+
+    fun pendingEntryKind(context: Context, id: String): String? {
+        if (!MolaCodeSession.unlocked) return null
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return null
+        return if (entry.pending && pendingFile(context, id).isFile &&
+            entryFile(context, id).isFile
+        ) {
+            entry.kind
+        } else {
             null
         }
     }
 
     fun pendingIdsForUris(context: Context, uris: List<Uri>): List<String> {
-        val wanted = uris.map { it.toString() }.toSet()
+        val wanted = uris.map { canonicalHiddenUri(it.toString()).toString() }.toSet()
+        val entries = if (MolaCodeSession.unlocked) {
+            loadEntriesStrict(context).orEmpty()
+        } else {
+            emptyList()
+        }
+        val pendingEntries = entries.filter { it.pending }.associateBy { it.id }
         return vaultDir(context).listFiles()
             ?.filter { it.name.endsWith(".pending") }
-            ?.filter { runCatching { it.readText() in wanted }.getOrDefault(false) }
-            ?.map { it.name.removeSuffix(".pending") }
+            ?.mapNotNull { file ->
+                val id = file.name.removeSuffix(".pending")
+                val original = runCatching {
+                    canonicalHiddenUri(file.readText().trim()).toString()
+                }.getOrNull()
+                if (id in pendingEntries && original in wanted &&
+                    entryFile(context, id).isFile
+                ) {
+                    id
+                } else {
+                    null
+                }
+            }
             .orEmpty()
     }
 
-    fun hasPendingFor(context: Context, uris: List<Uri>): Boolean =
-        pendingIdsForUris(context, uris).isNotEmpty()
-
-    fun activatePending(context: Context, ids: List<String>) {
-        for (id in ids) pendingFile(context, id).delete()
-        if (MolaCodeSession.unlocked && ids.isNotEmpty()) {
-            runCatching {
-                updateEntries(context) { entries -> entries.map {
-                        if (it.id in ids) it.copy(pending = false) else it
-                    }
-                }
-            }
-        }
+    fun hasPendingFor(context: Context, uris: List<Uri>): Boolean {
+        val wanted = uris.map { canonicalHiddenUri(it.toString()).toString() }.toSet()
+        return vaultDir(context).listFiles()
+            ?.filter { it.name.endsWith(".pending") }
+            ?.any { file ->
+                runCatching {
+                    canonicalHiddenUri(file.readText().trim()).toString() in wanted
+                }.getOrDefault(false)
+            } == true
     }
 
-    fun rollbackPending(context: Context, ids: List<String>) {
-        for (id in ids) {
-            entryFile(context, id).delete()
+    fun pendingUrisForIds(context: Context, ids: List<String>): List<Uri> =
+        ids.mapNotNull { id ->
+            runCatching {
+                canonicalHiddenUri(pendingFile(context, id).readText().trim())
+            }.getOrNull()
+        }
+
+    fun activatePending(context: Context, ids: List<String>): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        var allDone = true
+        for (id in ids.distinct()) {
+            val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            if (entry == null) {
+                allDone = false
+                continue
+            }
+            if (!entry.pending) continue
+            val original = pendingUrisForIds(context, listOf(id)).firstOrNull()
+            if (original != null &&
+                (readableMediaLength(context, original) ?: 0L) > 0L
+            ) {
+                allDone = false
+                continue
+            }
+            if (!entryFile(context, id).isFile) {
+                allDone = false
+                continue
+            }
+            val updated = runCatching {
+                updateEntries(context) { entries -> entries.map {
+                        if (it.id == id) it.copy(pending = false) else it
+                    }
+                }
+                loadEntriesStrict(context)?.any {
+                    it.id == id && !it.pending
+                } == true
+            }.getOrDefault(false)
+            if (updated) {
+                pendingFile(context, id).delete()
+                if (original != null) {
+                    removeRescuePreferenceUris(context, listOf(original))
+                }
+            } else {
+                allDone = false
+            }
+        }
+        return allDone
+    }
+
+    fun rollbackPending(context: Context, ids: List<String>): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        var allDone = true
+        for (id in ids.distinct()) {
+            val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            if (entry == null) {
+                allDone = false
+                continue
+            }
+            if (!entry.pending) {
+                allDone = false
+                continue
+            }
+            val original = pendingUrisForIds(context, listOf(id)).firstOrNull()
+            if (original == null ||
+                (readableMediaLength(context, original) ?: 0L) <= 0L
+            ) {
+                if (!activatePending(context, listOf(id))) allDone = false
+                continue
+            }
+            if (!restoredContentProven(context, entry, original)) {
+                allDone = false
+                continue
+            }
+            val indexRemoved = runCatching {
+                updateEntries(context) { entries ->
+                    entries.filterNot { it.id == id }
+                }
+                loadEntriesStrict(context)?.none { it.id == id } == true
+            }.getOrDefault(false)
+            if (!indexRemoved) {
+                allDone = false
+                continue
+            }
+            val file = entryFile(context, id)
+            if (file.exists() && !file.delete()) allDone = false
             pendingFile(context, id).delete()
             clearCacheFor(context, id)
         }
-        if (MolaCodeSession.unlocked && ids.isNotEmpty()) {
-            runCatching {
-                updateEntries(context) { entries -> entries.filterNot { it.id in ids } }
-            }
-        }
+        return allDone
     }
 
     private fun isEntryActive(context: Context, entry: VaultEntry): Boolean {
@@ -1008,8 +1129,17 @@ object MolaVault {
 
     fun materializeItems(context: Context, kind: String): List<MediaItem> {
         if (!MolaCodeSession.unlocked) return emptyList()
-        return loadEntries(context)
-            .filter { it.kind == kind && it.sizeBytes > 0L && it.restoredUri.isBlank() && isEntryActive(context, it) }
+        val entries = loadEntriesStrict(context) ?: return emptyList()
+        return entries
+            .filter { entry ->
+                entry.kind == kind && entry.sizeBytes > 0L &&
+                    isEntryActive(context, entry) &&
+                    (entry.restoredUri.isBlank() ||
+                        readableMediaLength(
+                            context,
+                            canonicalHiddenUri(entry.restoredUri)
+                        ) != entry.sizeBytes)
+            }
             .sortedByDescending { it.timestampSeconds }
             .map { entry ->
                 MediaItem(
@@ -1041,8 +1171,10 @@ object MolaVault {
 
     fun materializeItem(context: Context, item: MediaItem): MediaItem? {
         val id = item.vaultId ?: return item
-        if (!isPlaceholderUri(item.uri)) return item
-        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return null
+        if (!MolaCodeSession.unlocked) return null
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return null
+        if (!isEntryActive(context, entry)) return null
         val cacheFile = materializeEntry(context, entry) ?: return null
         val uri = FileProvider.getUriForFile(
             context,
@@ -1054,8 +1186,11 @@ object MolaVault {
 
     fun materializeUri(context: Context, uri: Uri): Uri? {
         if (!isPlaceholderUri(uri)) return uri
+        if (!MolaCodeSession.unlocked) return null
         val id = uri.authority ?: return null
-        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return null
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return null
+        if (!isEntryActive(context, entry)) return null
         val cacheFile = materializeEntry(context, entry) ?: return null
         return FileProvider.getUriForFile(
             context,
@@ -1064,12 +1199,44 @@ object MolaVault {
         )
     }
 
+    fun updateEntryDateTaken(
+        context: Context,
+        id: String,
+        dateTakenMillis: Long
+    ): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        return runCatching {
+            updateEntries(context) { entries -> entries.map { entry ->
+                    if (entry.id == id) {
+                        entry.copy(
+                            dateTakenMillis = dateTakenMillis,
+                            timestampSeconds = dateTakenMillis / 1000L
+                        )
+                    } else {
+                        entry
+                    }
+                }
+            }
+            loadEntriesStrict(context)?.any {
+                it.id == id && it.dateTakenMillis == dateTakenMillis
+            } == true
+        }.getOrDefault(false)
+    }
+
     private fun cacheFile(context: Context, entry: VaultEntry): File {
         val safeName = entry.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
         return File(cacheDir(context), entry.id + "_" + safeName)
     }
 
     private fun materializeEntry(context: Context, entry: VaultEntry): File? {
+        val lock = materializeLocks.computeIfAbsent(entry.id) { Any() }
+        return synchronized(lock) {
+            materializeEntryLocked(context, entry)
+        }
+    }
+
+    private fun materializeEntryLocked(context: Context, entry: VaultEntry): File? {
+        if (!MolaCodeSession.unlocked) return null
         val target = cacheFile(context, entry)
         if (target.isFile && target.length() == entry.sizeBytes) {
             if (entry.video) return target
@@ -1127,14 +1294,49 @@ object MolaVault {
         val indexed = loadEntriesStrict(context)
             ?: return failDecrypt("index unreadable")
         val entries = indexed.filter { kind == null || it.kind == kind }
+        val indexedIds = indexed.map { it.id }.toSet()
+        val unknownOrphans = vaultDir(context).listFiles()
+            ?.filter {
+                it.isFile && it.name.endsWith(".molaenc") &&
+                    it.name.removeSuffix(".molaenc") !in indexedIds
+            }
+            .orEmpty()
+        if (unknownOrphans.isNotEmpty()) {
+            return failDecrypt("orphan file preserved")
+        }
         var allRestored = true
         for (entry in entries) {
             if (!isEntryActive(context, entry)) {
                 val original = runCatching {
                     Uri.parse(pendingFile(context, entry.id).readText())
                 }.getOrNull()
-                if (original != null && restoredContentProven(context, entry, original)) {
-                    if (!saveRescuePreferenceUri(context, entry.kind, original)) {
+                if (original != null &&
+                    (readableMediaLength(context, original) ?: 0L) > 0L
+                ) {
+                    if (!restoredContentProven(context, entry, original)) {
+                        lastDecryptFailureStage = "pending original remains"
+                        allRestored = false
+                        continue
+                    }
+                    val plainName = when {
+                        entry.kind == "hidden" -> molaHideName(entry.name)
+                        entry.restoreKind == "hidden" ->
+                            molaTrashName(molaHideName(entry.name))
+                        else -> molaTrashName(entry.name)
+                    }
+                    val collection = if (entry.video) {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                    if (!prepareRestoredPlain(
+                            context,
+                            collection,
+                            original,
+                            plainName,
+                            entry
+                        )
+                    ) {
                         lastDecryptFailureStage = "preference save failed"
                         allRestored = false
                         continue
@@ -1176,12 +1378,14 @@ object MolaVault {
         }
         if (remaining.isEmpty()) {
             entries.forEach { entryFile(context, it.id).delete() }
-            quarantineOrphans(context)
             clearDecryptedCache(context)
             if (hasEncryptedEntries(context)) {
                 return failDecrypt("orphan file preserved")
             }
-            indexFile(context).delete()
+            val index = indexFile(context)
+            if (index.exists() && !index.delete()) {
+                return failDecrypt("index save failed")
+            }
         }
         lastDecryptFailureStage = null
         return true
@@ -1194,7 +1398,10 @@ object MolaVault {
                 val entries = loadEntriesStrict(context) ?: return false
                 val entry = entries.firstOrNull { it.id == id }
                     ?: return false
-                if (entry.kind == "trash") return true
+                if (entry.kind == "trash") {
+                    return entry.restoredUri.isBlank() &&
+                        entryFile(context, id).isFile
+                }
                 if (entry.kind != "hidden" || entry.restoredUri.isNotBlank() ||
                     !entryFile(context, id).isFile
                 ) {
@@ -1218,15 +1425,15 @@ object MolaVault {
         if (!MolaCodeSession.unlocked) return false
         val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
             ?: return false
-        if (entry.kind != "trash" || entry.restoreKind != "hidden") {
-            return restoreEntry(context, id)
+        if (entry.kind != "trash") return false
+        if (entry.restoreKind != "hidden") {
+            return restoreEntryAs(context, id, entry.name)
         }
         return synchronized(indexLock) {
             runCatching {
                 val entries = loadEntriesStrict(context) ?: return false
                 val current = entries.firstOrNull { it.id == id }
                     ?: return false
-                if (current.kind == "hidden") return true
                 if (current.kind != "trash" || current.restoreKind != "hidden" ||
                     current.restoredUri.isNotBlank() ||
                     !entryFile(context, id).isFile
@@ -1248,7 +1455,10 @@ object MolaVault {
     }
 
     fun restoreEntry(context: Context, id: String): Boolean {
-        val entry = loadEntries(context).firstOrNull { it.id == id } ?: return false
+        if (!MolaCodeSession.unlocked) return false
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return false
+        if (entry.kind != "hidden") return false
         return restoreEntryAs(context, id, entry.name)
     }
 
@@ -1266,12 +1476,16 @@ object MolaVault {
     }
 
     private fun finishRestoredEntry(context: Context, entry: VaultEntry): Boolean {
+        val file = entryFile(context, entry.id)
+        if (file.exists() && !file.delete()) {
+            lastDecryptFailureStage = "vault file delete failed"
+            return false
+        }
+        pendingFile(context, entry.id).delete()
+        clearCacheFor(context, entry.id)
         return runCatching {
             updateEntries(context) { entries -> entries.filterNot { it.id == entry.id } }
-            entryFile(context, entry.id).delete()
-            pendingFile(context, entry.id).delete()
-            clearCacheFor(context, entry.id)
-            true
+            loadEntriesStrict(context)?.none { it.id == entry.id } == true
         }.getOrElse {
             lastDecryptFailureStage = "index save failed"
             false
@@ -1281,10 +1495,8 @@ object MolaVault {
     private fun restoredContentProven(context: Context, entry: VaultEntry, uri: Uri): Boolean {
         val length = readableMediaLength(context, uri)
         if (length == 0L) return false
-        if (length != null && length > 1L &&
-            (entry.sizeBytes <= 0 || length == entry.sizeBytes)
-        ) {
-            return true
+        if (entry.sizeBytes > 0L && length != null && length != entry.sizeBytes) {
+            return false
         }
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -1342,18 +1554,49 @@ object MolaVault {
         plainRestore: Boolean = false
     ): Boolean {
         if (!MolaCodeSession.unlocked) return failDecrypt("session locked")
-        val entry = loadEntries(context).firstOrNull { it.id == id }
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
             ?: return failDecrypt("index unreadable")
         if (entry.restoredUri.isNotBlank()) {
             val restoredUri = canonicalHiddenUri(entry.restoredUri)
-            if (entry.sizeBytes > 0) {
-                val anchored = plainRestore &&
-                    rescueAnchorExists(context, entry, restoredUri)
-                val restoredLength = readableMediaLength(context, restoredUri)
-                val rowKnown = restoredLength != null && restoredLength > 0L &&
-                    (anchored || loadMediaItemByUri(context, restoredUri) != null)
-                if (rowKnown) {
-                    if (plainRestore) {
+            if (restoredContentProven(context, entry, restoredUri)) {
+                val collection = if (entry.video) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val prepared = if (plainRestore) {
+                    prepareRestoredPlain(
+                        context,
+                        collection,
+                        restoredUri,
+                        displayName,
+                        entry
+                    )
+                } else {
+                    val item = loadMediaItemByUri(context, restoredUri)
+                    val renamed = item == null ||
+                        renameMediaProven(context, item, displayName)
+                    renamed &&
+                        removeRescuePreferenceUris(context, listOf(restoredUri))
+                }
+                if (!prepared) return failDecrypt("preference save failed")
+                return finishRestoredEntry(context, entry)
+            }
+            val length = readableMediaLength(context, restoredUri)
+            if (length != null && length > 0L) {
+                return failDecrypt("hash mismatch")
+            }
+            if (entryFile(context, id).isFile) {
+                runCatching {
+                    context.contentResolver.delete(restoredUri, null, null)
+                }
+                removeRescuePreferenceUris(context, listOf(restoredUri))
+                if (!clearRestoredUri(context, id)) {
+                    return failDecrypt("index save failed")
+                }
+            }
+        }
+        if (plainRestore) {
                         if (!saveRescuePreferenceUri(context, entry.kind, restoredUri)) {
                             return failDecrypt("preference save failed")
                         }
@@ -1438,11 +1681,7 @@ object MolaVault {
             return finishRestoredEntry(context, entry)
         }
         val fallbackPath = if (entry.video) "Movies/Mola Galery" else "Pictures/Mola Galery"
-        val names = if (plainRestore) {
-            listOf(displayMolaName(displayName), displayName).distinct()
-        } else {
-            listOf(displayName)
-        }
+        val names = listOf(displayName)
         var stage = "restore insert failed"
         for (name in names) {
             val attempts = listOf(
@@ -1507,6 +1746,26 @@ object MolaVault {
                         stage = "hash mismatch"
                         return@runCatching false
                     }
+                    if (!restoredContentProven(context, entry, uri)) {
+                        stage = "hash mismatch"
+                        return@runCatching false
+                    }
+                    if (plainRestore &&
+                        !prepareRestoredPlain(
+                            context,
+                            collection,
+                            uri,
+                            displayName,
+                            entry
+                        )
+                    ) {
+                        stage = "preference save failed"
+                        updateEntries(context) { entries -> entries.map {
+                                if (it.id == id) it.copy(restoredUri = uri.toString()) else it
+                            }
+                        }
+                        return@runCatching false
+                    }
                     if (Build.VERSION.SDK_INT >= 29) {
                         val done = ContentValues().apply {
                             put(MediaStore.MediaColumns.IS_PENDING, 0)
@@ -1517,28 +1776,11 @@ object MolaVault {
                         }
                     }
                     val restoredLength = readableMediaLength(context, uri)
-                    if (restoredLength == null || restoredLength <= 0L) {
+                    if (restoredLength == null ||
+                        (entry.sizeBytes > 0L && restoredLength != entry.sizeBytes) ||
+                        restoredLength <= 0L
+                    ) {
                         stage = "restore write failed"
-                        return@runCatching false
-                    }
-                    if (plainRestore && name == displayMolaName(displayName) &&
-                        entry.kind == "trash" && Build.VERSION.SDK_INT >= 30
-                    ) {
-                        runCatching {
-                            val trashed = ContentValues().apply {
-                                put(MediaStore.MediaColumns.IS_TRASHED, 1)
-                            }
-                            context.contentResolver.update(uri, trashed, null, null)
-                        }
-                    }
-                    if (plainRestore &&
-                        !saveRescuePreferenceUri(context, entry.kind, uri)
-                    ) {
-                        stage = "preference save failed"
-                        updateEntries(context) { entries -> entries.map {
-                                if (it.id == id) it.copy(restoredUri = uri.toString()) else it
-                            }
-                        }
                         return@runCatching false
                     }
                     if (!plainRestore) {
@@ -1710,21 +1952,23 @@ object MolaVault {
             } else {
                 isMolaHideName(storedName)
             }
-            if (prefixed || storedName.isBlank() || !oppositePrefix) {
+            if (prefixed && !oppositePrefix) {
                 val anchored = saveRescuePreferenceUri(context, entry.kind, uri)
                 return anchored && restoredRowProven(context, entry, uri)
             }
         }
-        if (hidden) {
-            return saveHiddenRestoreUri(context, uri) &&
-                restoredRowProven(context, entry, uri)
-        }
+        if (hidden) return false
         if (Build.VERSION.SDK_INT < 30) return false
         val trashed = runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_TRASHED, 1)
             }
-            context.contentResolver.update(uri, values, null, null) > 0
+            context.contentResolver.update(uri, values, null, null) > 0 &&
+                storedMediaInt(
+                    context,
+                    uri,
+                    MediaStore.MediaColumns.IS_TRASHED
+                ) == 1
         }.getOrDefault(false)
         if (!trashed) return false
         return saveRescuePreferenceUri(context, entry.kind, uri) &&
@@ -1733,22 +1977,56 @@ object MolaVault {
 
     fun deleteEntry(context: Context, id: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return false
+        if (entry.kind != "trash") return false
+        val plainUris = listOfNotNull(
+            pendingUrisForIds(context, listOf(id)).firstOrNull(),
+            entry.restoredUri.takeIf { it.isNotBlank() }
+                ?.let { canonicalHiddenUri(it) }
+        ).distinct()
+        for (plainUri in plainUris) {
+            if ((readableMediaLength(context, plainUri) ?: 0L) > 0L) {
+                val deleted = runCatching {
+                    context.contentResolver.delete(plainUri, null, null) > 0
+                }.getOrDefault(false)
+                if (!deleted ||
+                    (readableMediaLength(context, plainUri) ?: 0L) > 0L
+                ) {
+                    return false
+                }
+            }
+            removeRescuePreferenceUris(context, listOf(plainUri))
+        }
+        val file = entryFile(context, id)
+        if (file.exists() && !file.delete()) return false
+        if (file.exists()) return false
+        pendingFile(context, id).delete()
+        clearCacheFor(context, id)
         return runCatching {
-            entryFile(context, id).delete()
-            pendingFile(context, id).delete()
-            clearCacheFor(context, id)
             updateEntries(context) { entries -> entries.filterNot { it.id == id } }
-            true
+            loadEntriesStrict(context)?.none { it.id == id } == true
         }.getOrDefault(false)
     }
 
     private fun clearCacheFor(context: Context, id: String) {
         cacheDir(context).listFiles()
-            ?.filter { it.name.startsWith(id + "_") || it.name == id + ".tmp" }
-            ?.forEach { it.delete() }
+            ?.filter { it.name.startsWith(id + "_") || it.name.startsWith(id + ".") }
+            ?.forEach { file ->
+                if (file.isDirectory) file.deleteRecursively() else file.delete()
+            }
+        ThumbMemoryCache.clearPrivate()
+        ViewerImageCache.clearPrivate()
     }
 
     fun clearDecryptedCache(context: Context) {
-        cacheDir(context).listFiles()?.forEach { it.delete() }
+        cacheDir(context).listFiles()?.forEach { file ->
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
+        }
+        File(context.cacheDir, "shared_clean").listFiles()?.forEach { file ->
+            if (file.isDirectory) file.deleteRecursively() else file.delete()
+        }
+        ThumbMemoryCache.clearPrivate()
+        ViewerImageCache.clearPrivate()
     }
 }

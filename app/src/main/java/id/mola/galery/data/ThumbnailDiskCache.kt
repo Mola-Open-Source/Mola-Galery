@@ -110,8 +110,20 @@ object ThumbnailDiskCache {
         modifiedSeconds: Long,
         sizeBytes: Long,
         sourceWidth: Int = 0,
-        sourceHeight: Int = 0
+        sourceHeight: Int = 0,
+        persist: Boolean = true
     ): Bitmap? {
+        if (!persist) {
+            val generated = flattenAlpha(
+                generate(context, uri, size, sourceWidth, sourceHeight) ?: return null
+            )
+            return if (size <= 720 && generated.config != Bitmap.Config.RGB_565) {
+                runCatching { generated.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
+                    ?.also { generated.recycle() } ?: generated
+            } else {
+                generated
+            }
+        }
         val file = fileFor(
             context,
             uri,
@@ -156,6 +168,11 @@ object ThumbnailDiskCache {
     }
 
     fun generateForItem(context: Context, item: MediaItem, size: Int): Boolean {
+        if (item.vaultId != null || isMolaHideName(item.name) ||
+            isMolaTrashName(item.name)
+        ) {
+            return false
+        }
         val file = fileFor(
             context,
             item.uri,

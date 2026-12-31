@@ -61,7 +61,9 @@ object ThumbMemoryCache {
                     item.modifiedSeconds,
                     item.sizeBytes,
                     item.widthPx,
-                    item.heightPx
+                    item.heightPx,
+                    persist = item.vaultId == null &&
+                        !isMolaHideName(item.name) && !isMolaTrashName(item.name)
                     )
                 }?.also { cache.put(key, it) }
             }
@@ -74,6 +76,13 @@ object ThumbMemoryCache {
         } finally {
             inFlight.remove(key, deferred)
         }
+    }
+
+    fun clearPrivate() {
+        val privateKeys = cache.snapshot().keys.filter { key ->
+            key.startsWith("mola-vault://") || key.contains("mola_code_cache")
+        }
+        privateKeys.forEach { cache.remove(it) }
     }
 
     fun trimToFraction(fraction: Float) {

@@ -164,6 +164,20 @@ object ViewerImageCache {
     fun get(item: MediaItem, targetLongPx: Int): Bitmap? =
         cache.get(key(item, targetLongPx))?.takeIf { !it.isRecycled }
 
+    fun clearPrivate() {
+        val privateKeys = cache.snapshot().keys.filter { key ->
+            key.startsWith("mola-vault://") || key.contains("mola_code_cache")
+        }
+        privateKeys.forEach { cache.remove(it) }
+        val privateTileKeys = tileCache.snapshot().keys.filter { key ->
+            key.startsWith("mola-vault://") || key.contains("mola_code_cache")
+        }
+        privateTileKeys.forEach { tileCache.remove(it) }
+        orientationCache.keys
+            .filter { it.startsWith("mola-vault://") || it.contains("mola_code_cache") }
+            .forEach { orientationCache.remove(it) }
+    }
+
     fun isHighPriorityLoading(): Boolean = activeHighPriority.get() > 0
 
     fun prefetch(context: Context, item: MediaItem) {
@@ -333,6 +347,11 @@ object ViewerImageCache {
     }
 
     fun isDiskEligibleItem(item: MediaItem): Boolean {
+        if (item.vaultId != null || isMolaHideName(item.name) ||
+            isMolaTrashName(item.name)
+        ) {
+            return false
+        }
         if (item.video) return false
         if (!supportedName(item.name)) return false
         return maxOf(item.widthPx, item.heightPx) > 720
@@ -403,7 +422,7 @@ object ViewerImageCache {
     }
 
     private fun storeDiskAsync(context: Context, item: MediaItem, targetLongPx: Int, bitmap: Bitmap) {
-        if (!diskEligible(item, bitmap)) return
+        if (!isDiskEligibleItem(item) || !diskEligible(item, bitmap)) return
         val file = diskFile(context, item, targetLongPx) ?: return
         if (file.exists() || !diskWriting.add(file.name)) return
         backgroundScope.launch {

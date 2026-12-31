@@ -45,14 +45,7 @@ fun molaPlainIdentity(item: MediaItem, includeNormal: Boolean = false): String? 
     ) {
         return null
     }
-    return listOf(
-        displayMolaName(item.name).lowercase(),
-        item.sizeBytes.toString(),
-        item.dateTakenMillis.toString(),
-        item.widthPx.toString(),
-        item.heightPx.toString(),
-        item.video.toString()
-    ).joinToString("|")
+    return item.uriString
 }
 
 fun distinctMolaPlainItems(
@@ -79,14 +72,14 @@ private fun cleanupProvenEmptyMolaRow(context: Context, item: MediaItem) {
             null,
             null
         )?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getInt(0) != 0 else false
-        } ?: false
-    }.getOrDefault(false)
+            if (cursor.moveToFirst()) cursor.getInt(0) != 0 else true
+        } ?: true
+    }.getOrDefault(true)
     if (pending) return
-    runCatching {
+    val deleted = runCatching {
         context.contentResolver.delete(item.uri, null, null) > 0
     }.getOrDefault(false)
-    removeRescuePreferenceUris(context, listOf(item.uri))
+    if (deleted) removeRescuePreferenceUris(context, listOf(item.uri))
 }
 
 fun loadMedia(context: Context): List<MediaItem>? {
@@ -137,8 +130,16 @@ fun canManageMedia(context: Context): Boolean =
 fun loadMediaFirst(context: Context, limit: Int = 60): List<MediaItem>? {
     val images = loadFromCollection(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, limit) ?: return null
     val videos = loadFromCollection(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, limit) ?: return null
+    val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+    val privateUris = listOf("hidden", "mola_trash").flatMap { key ->
+        prefs.getStringSet(key, emptySet()).orEmpty()
+            .map { canonicalHiddenUri(it).toString() }
+    }.toSet()
     return (images + videos)
-        .filterNot { it.trashed || isMolaTrashName(it.name) }
+        .filterNot {
+            it.trashed || isMolaTrashName(it.name) || isMolaHideName(it.name) ||
+                it.uriString in privateUris
+        }
         .sortedByDescending { it.timestampSeconds }
         .take(limit)
 }
@@ -512,19 +513,11 @@ fun rescuePlainItems(context: Context, kind: String): List<MediaItem> {
     val stored = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
         .getStringSet(rescuePreferenceKey(kind), emptySet())
         .orEmpty()
-    val emptyAnchors = mutableListOf<Uri>()
     val fromPreference = stored.mapNotNull { raw ->
         val uri = canonicalHiddenUri(raw)
         val direct = loadMediaItemByUri(context, uri)
             ?.let { validatedRescueItem(context, it) }
-        val rescued = direct ?: anchoredRescueItem(context, kind, uri)
-        if (rescued == null && readableMediaLength(context, uri) == 0L) {
-            emptyAnchors += uri
-        }
-        rescued
-    }
-    if (emptyAnchors.isNotEmpty()) {
-        removeRescuePreferenceUris(context, emptyAnchors)
+        direct ?: anchoredRescueItem(context, kind, uri)
     }
     val fromFiles = rescueItemsFromFiles(context, kind)
         .mapNotNull { item ->
@@ -543,19 +536,32 @@ fun saveRescuePreferenceUri(context: Context, kind: String, uri: Uri): Boolean {
     return prefs.edit().putStringSet(key, kept).commit()
 }
 
-fun removeRescuePreferenceUris(context: Context, uris: List<Uri>) {
-    if (uris.isEmpty()) return
+fun removeRescuePreferenceUris(
+    context: Context,
+    uris: List<Uri>,
+    kinds: List<String> = listOf("hidden", "trash")
+): Boolean {
+    if (uris.isEmpty()) return true
     val prefs = context.getSharedPreferences("mola", Context.MODE_PRIVATE)
-    val removed = uris.map { it.toString() }.toSet()
+    val removed = uris.map { canonicalHiddenUri(it.toString()).toString() }.toSet()
     val editor = prefs.edit()
-    for (key in listOf("hidden", "mola_trash")) {
+    for (kind in kinds) {
+        val key = rescuePreferenceKey(kind)
         val kept = prefs.getStringSet(key, emptySet())
             .orEmpty()
             .filterNot { canonicalHiddenUri(it).toString() in removed }
             .toSet()
         editor.putStringSet(key, kept)
     }
-    editor.commit()
+    return editor.commit()
+}
+
+fun rescuePreferenceContains(context: Context, kind: String, uri: Uri): Boolean {
+    val canonical = canonicalHiddenUri(uri.toString())
+    return context.getSharedPreferences("mola", Context.MODE_PRIVATE)
+        .getStringSet(rescuePreferenceKey(kind), emptySet())
+        .orEmpty()
+        .any { canonicalHiddenUri(it) == canonical }
 }
 
 fun loadFromCollection(context: Context, collectionUri: Uri, video: Boolean, limit: Int = 0): List<MediaItem>? {
@@ -656,11 +662,23 @@ fun deleteMediaDirectly(context: Context, items: List<MediaItem>): List<Uri> {
             }
             continue
         }
+        if (!item.trashed && !isMolaTrashName(item.name) &&
+            !rescuePreferenceContains(context, "trash", item.uri)
+        ) {
+            remaining += item.uri
+            continue
+        }
         val owned = Build.VERSION.SDK_INT < 30 || item.ownerPackage == context.packageName || canManageMedia(context)
         val deleted = owned && runCatching {
             context.contentResolver.delete(item.uri, null, null) > 0
         }.getOrDefault(false)
-        if (!deleted) remaining += item.uri
+        val gone = deleted && (readableMediaLength(context, item.uri) ?: 0L) <= 0L &&
+            loadMediaItemByUri(context, item.uri) == null
+        if (gone) {
+            removeRescuePreferenceUris(context, listOf(item.uri))
+        } else {
+            remaining += item.uri
+        }
     }
     return remaining
 }
@@ -673,6 +691,15 @@ fun trashMediaDirectly(context: Context, items: List<MediaItem>, trash: Boolean)
             remaining += item.uri
             continue
         }
+        if (item.vaultId != null) {
+            val done = if (trash) {
+                MolaVault.moveEntryToTrash(context, item.vaultId)
+            } else {
+                MolaVault.restoreTrashEntry(context, item.vaultId)
+            }
+            if (!done) remaining += item.uri
+            continue
+        }
         val owned = item.ownerPackage == context.packageName || canManageMedia(context)
         val updated = owned && runCatching {
             val values = ContentValues().apply {
@@ -680,10 +707,33 @@ fun trashMediaDirectly(context: Context, items: List<MediaItem>, trash: Boolean)
             }
             context.contentResolver.update(item.uri, values, null, null) > 0
         }.getOrDefault(false)
-        if (!updated) remaining += item.uri
+        val proven = updated && storedMediaInt(
+            context,
+            item.uri,
+            MediaStore.MediaColumns.IS_TRASHED
+        ) == if (trash) 1 else 0
+        if (!proven) remaining += item.uri
     }
     return remaining
 }
+
+fun storedMediaValue(context: Context, uri: Uri, column: String): String? =
+    runCatching {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val queryArgs = Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            }
+            context.contentResolver.query(uri, arrayOf(column), queryArgs, null)
+        } else {
+            context.contentResolver.query(uri, arrayOf(column), null, null, null)
+        }?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
+fun storedMediaInt(context: Context, uri: Uri, column: String): Int? =
+    storedMediaValue(context, uri, column)?.toIntOrNull()
 
 private fun displayNameTaken(context: Context, item: MediaItem, name: String): Boolean {
     val collectionUri = if (item.video) {
@@ -719,7 +769,7 @@ private fun displayNameTaken(context: Context, item: MediaItem, name: String): B
                 null
             )
         }
-    }.getOrNull() ?: return false
+    }.getOrNull() ?: return true
     return cursor.use { k ->
         val ownId = item.uri.lastPathSegment
         var taken = false
@@ -736,23 +786,52 @@ private fun uniqueDisplayName(context: Context, item: MediaItem, wanted: String)
     val base = if (dot > 0) wanted.substring(0, dot) else wanted
     val extension = if (dot > 0) wanted.substring(dot) else ""
     var suffix = 1
-    while (true) {
+    while (suffix <= 999) {
         val candidate = base + " (" + suffix + ")" + extension
         if (!displayNameTaken(context, item, candidate)) return candidate
         suffix++
     }
+    return wanted
 }
 
-private fun renameMedia(context: Context, item: MediaItem, wanted: String): Boolean {
-    if (item.name == wanted) return true
+private fun renameMatches(stored: String?, wanted: String): Boolean {
+    if (stored.isNullOrBlank()) return false
+    if (stored == wanted) return true
+    val dot = wanted.lastIndexOf('.')
+    val base = if (dot > 0) wanted.substring(0, dot) else wanted
+    val extension = if (dot > 0) wanted.substring(dot) else ""
+    if (!stored.startsWith(base + " (") || !stored.endsWith(")" + extension)) {
+        return false
+    }
+    val suffix = stored.removePrefix(base + " (").removeSuffix(")" + extension)
+    return suffix.toIntOrNull()?.let { it > 0 } == true
+}
+
+fun renameMediaProven(context: Context, item: MediaItem, wanted: String): Boolean {
+    val storedBefore = storedMediaValue(
+        context,
+        item.uri,
+        MediaStore.MediaColumns.DISPLAY_NAME
+    )
+    if (renameMatches(storedBefore, wanted)) return true
     val target = uniqueDisplayName(context, item, wanted)
-    return runCatching {
+    val updated = runCatching {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, target)
         }
         context.contentResolver.update(item.uri, values, null, null) > 0
     }.getOrDefault(false)
+    if (!updated) return false
+    val stored = storedMediaValue(
+        context,
+        item.uri,
+        MediaStore.MediaColumns.DISPLAY_NAME
+    )
+    return renameMatches(stored, target)
 }
+
+private fun renameMedia(context: Context, item: MediaItem, wanted: String): Boolean =
+    renameMediaProven(context, item, wanted)
 
 fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val remaining = mutableListOf<Uri>()
@@ -767,16 +846,41 @@ fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
             }
             continue
         }
-        if (isMolaTrashName(item.name)) continue
+        val hiddenOrigin = isMolaHideName(item.name) ||
+            isMolaHideName(restoredMolaName(item.name)) ||
+            rescuePreferenceContains(context, "hidden", item.uri)
+        if (isMolaTrashName(item.name) && !MolaCode.encryptionEnabled(context)) {
+            if (hiddenOrigin) {
+                saveRescuePreferenceUri(context, "hidden", item.uri)
+            }
+            if (!saveRescuePreferenceUri(context, "trash", item.uri)) {
+                remaining += item.uri
+            }
+            continue
+        }
         if (MolaCode.encryptionEnabled(context)) {
-            val result = MolaVault.encryptItem(context, item, "trash")
+            val source = if (hiddenOrigin && !isMolaHideName(restoredMolaName(item.name))) {
+                item.copy(name = molaHideName(displayMolaName(item.name)))
+            } else {
+                item
+            }
+            val result = MolaVault.encryptItem(context, source, "trash")
             if (result == null) {
                 remaining += item.uri
             } else if (result.second != null) {
                 remaining += result.second!!
             }
-        } else if (!renameMedia(context, item, molaTrashName(item.name))) {
-            remaining += item.uri
+        } else {
+            val wanted = if (hiddenOrigin) {
+                molaTrashName(molaHideName(displayMolaName(item.name)))
+            } else {
+                molaTrashName(item.name)
+            }
+            val renamed = renameMedia(context, item, wanted)
+            val anchored = renamed &&
+                saveRescuePreferenceUri(context, "trash", item.uri) &&
+                (!hiddenOrigin || saveRescuePreferenceUri(context, "hidden", item.uri))
+            if (!anchored) remaining += item.uri
         }
     }
     return remaining
@@ -785,43 +889,87 @@ fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
 fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val lockedItems = lockedAlbumItems(context, items)
     val unlockedItems = items.filterNot { it in lockedItems }
-    val vaultItems = unlockedItems.filter { it.vaultId != null }
-    val renamed = unlockedItems.filter { it.vaultId == null && isMolaTrashName(it.name) }
-    val systemTrashed = unlockedItems.filter { it.vaultId == null && !isMolaTrashName(it.name) }
     val remaining = lockedItems.map { it.uri }.toMutableList()
-    for (item in vaultItems) {
-        if (!MolaVault.restoreTrashEntry(context, item.vaultId!!)) {
-            remaining += item.uri
+    for (item in unlockedItems) {
+        if (item.vaultId != null) {
+            if (!MolaVault.restoreTrashEntry(context, item.vaultId)) {
+                remaining += item.uri
+            }
+            continue
         }
+        val hiddenOrigin = isMolaHideName(restoredMolaName(item.name)) ||
+            rescuePreferenceContains(context, "hidden", item.uri)
+        var done = true
+        if (isMolaTrashName(item.name)) {
+            val wanted = restoredMolaName(item.name).let { restored ->
+                if (hiddenOrigin && !isMolaHideName(restored)) {
+                    molaHideName(restored)
+                } else {
+                    restored
+                }
+            }
+            done = renameMedia(context, item, wanted)
+        }
+        if (done && item.trashed) {
+            done = trashMediaDirectly(context, listOf(item), false).isEmpty()
+        }
+        if (done && !isMolaTrashName(item.name) && !item.trashed &&
+            !rescuePreferenceContains(context, "trash", item.uri)
+        ) {
+            done = false
+        }
+        if (done) {
+            if (hiddenOrigin) {
+                done = saveRescuePreferenceUri(context, "hidden", item.uri) &&
+                    removeRescuePreferenceUris(
+                        context,
+                        listOf(item.uri),
+                        listOf("trash")
+                    )
+            } else {
+                done = removeRescuePreferenceUris(context, listOf(item.uri))
+            }
+        }
+        if (!done) remaining += item.uri
     }
-    val restored = mutableListOf<Uri>()
-    for (item in renamed) {
-        if (renameMedia(context, item, restoredMolaName(item.name))) restored += item.uri
-    }
-    val systemRemaining = trashMediaDirectly(context, systemTrashed, false)
-    restored += systemTrashed.map { it.uri }.filterNot { it in systemRemaining }
-    removeRescuePreferenceUris(context, restored)
-    remaining += systemRemaining
     return remaining
 }
 
 fun hideMedia(context: Context, item: MediaItem, allowEncryption: Boolean = true): Boolean {
     if (isMediaInLockedAlbum(context, item)) return false
-    if (item.vaultId != null || isMolaHideName(item.name)) return true
+    if (item.vaultId != null) {
+        return MolaVault.entryKind(context, item.vaultId) == "hidden"
+    }
+    if (isMolaTrashName(item.name) || item.trashed) return false
     if (allowEncryption && MolaCode.encryptionEnabled(context)) {
         val result = MolaVault.encryptItem(context, item, "hidden") ?: return false
         return result.second == null
     }
-    return renameMedia(context, item, molaHideName(item.name))
+    if (isMolaHideName(item.name)) {
+        return saveRescuePreferenceUri(context, "hidden", item.uri)
+    }
+    val renamed = renameMedia(context, item, molaHideName(item.name))
+    return renamed && saveRescuePreferenceUri(context, "hidden", item.uri)
 }
 
 fun unhideMedia(context: Context, item: MediaItem): Boolean {
     if (isMediaInLockedAlbum(context, item)) return false
-    if (item.vaultId != null) return MolaVault.restoreEntry(context, item.vaultId)
+    if (item.vaultId != null) {
+        if (MolaVault.entryKind(context, item.vaultId) != "hidden") return false
+        return MolaVault.restoreEntry(context, item.vaultId)
+    }
+    if (isMolaTrashName(item.name) || item.trashed ||
+        rescuePreferenceContains(context, "trash", item.uri)
+    ) {
+        return false
+    }
     val renamed = !isMolaHideName(item.name) ||
         renameMedia(context, item, unhiddenMolaName(item.name))
-    if (renamed) removeRescuePreferenceUris(context, listOf(item.uri))
-    return renamed
+    return renamed && removeRescuePreferenceUris(
+        context,
+        listOf(item.uri),
+        listOf("hidden")
+    )
 }
 
 data class ExistingEncryptionResult(
@@ -859,22 +1007,8 @@ fun plainHiddenAndTrashItems(context: Context): List<Pair<MediaItem, String>>? {
         .filter { isMolaHideName(it.name) || it.uriString in hiddenUris }
         .map { it to "hidden" }
     val seenUris = mutableSetOf<String>()
-    val seenIdentities = mutableSetOf<String>()
     return (trash.map { it to "trash" } + hidden)
-        .filter { it.first.sizeBytes > 0L }
-        .filter { entry ->
-            if (!seenUris.add(entry.first.uriString)) return@filter false
-            val identity = molaPlainIdentity(entry.first)
-                ?: listOf(
-                    displayMolaName(entry.first.name).lowercase(),
-                    entry.first.sizeBytes.toString(),
-                    entry.first.dateTakenMillis.toString(),
-                    entry.first.widthPx.toString(),
-                    entry.first.heightPx.toString(),
-                    entry.first.video.toString()
-                ).joinToString("|")
-            seenIdentities.add(identity)
-        }
+        .filter { seenUris.add(it.first.uriString) }
 }
 
 fun removeHiddenPreferenceUris(context: Context, uris: List<Uri>) {
@@ -896,9 +1030,12 @@ fun encryptExistingHiddenAndTrash(
     for ((index, entry) in items.withIndex()) {
         val (item, kind) = entry
         val existingPending = MolaVault.pendingIdsForUris(context, listOf(item.uri))
+            .filter { MolaVault.pendingEntryKind(context, it) == kind }
         if (existingPending.isNotEmpty()) {
             pendingIds += existingPending
             pendingUris += item.uri
+        } else if (MolaVault.hasPendingFor(context, listOf(item.uri))) {
+            failed++
         } else {
             val result = MolaVault.encryptItem(context, item, kind)
             when {

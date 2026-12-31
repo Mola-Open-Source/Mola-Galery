@@ -608,18 +608,35 @@ fun MolaScreen() {
         recentlyViewedUris = loaded[3] as List<String>
     }
     val shareScope = rememberCoroutineScope()
+    var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     fun shareMedia(uris: Collection<Uri>, mimeType: String = "*/*") {
         val originalUris = uris.toList()
         if (originalUris.isEmpty()) return
         shareScope.launch {
             val resolvedUris = withContext(Dispatchers.IO) {
-                originalUris.mapNotNull { MolaVault.materializeUri(context, it) }
+                originalUris.map { MolaVault.materializeUri(context, it) }
             }
-            if (resolvedUris.isEmpty()) return@launch
+            if (resolvedUris.any { it == null }) {
+                pendingConfirm = GlassConfirm(
+                    title = "Could Not Share",
+                    message = "Some items could not be prepared. Nothing was shared.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+                return@launch
+            }
             val preparedUris = runCatching {
-                prepareShareUris(context, resolvedUris)
-            }.getOrNull() ?: return@launch
-            if (preparedUris.isEmpty()) return@launch
+                prepareShareUris(context, resolvedUris.filterNotNull())
+            }.getOrNull()
+            if (preparedUris == null || preparedUris.size != originalUris.size) {
+                pendingConfirm = GlassConfirm(
+                    title = "Could Not Share",
+                    message = "Some items could not be prepared. Nothing was shared.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+                return@launch
+            }
             recentlySharedUris = recordRecentMedia(
                 context,
                 RECENTLY_SHARED_KEY,
@@ -787,13 +804,16 @@ fun MolaScreen() {
     var showCreateAlbum by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
     var backdropGeneration by remember { mutableIntStateOf(0) }
-    var pendingConfirm by remember { mutableStateOf<GlassConfirm?>(null) }
     var showAbout by remember { mutableStateOf(false) }
     val vaultUnlockGeneration by MolaCodeSession.unlockGeneration.collectAsState()
     var vaultHiddenItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var vaultTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var codePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var pendingVaultIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingSystemTrashUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingSystemRestoreUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var queuedSystemTrashLaunch by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var queuedSystemRestoreLaunch by remember { mutableStateOf<List<Uri>>(emptyList()) }
     val gridState = rememberLazyGridState()
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.isScrollInProgress }.collect { scrolling ->
@@ -980,41 +1000,131 @@ fun MolaScreen() {
     ) { result ->
         val pendingIds = pendingVaultIds
         pendingVaultIds = emptyList()
-        if (pendingIds.isNotEmpty()) {
-            refreshScope.launch {
-                withContext(Dispatchers.IO) {
+        val queuedTrash = pendingSystemTrashUris
+        val queuedRestore = pendingSystemRestoreUris
+        pendingSystemTrashUris = emptyList()
+        pendingSystemRestoreUris = emptyList()
+        refreshScope.launch {
+            var pendingDone = true
+            if (pendingIds.isNotEmpty()) {
+                pendingDone = withContext(Dispatchers.IO) {
                     if (result.resultCode == Activity.RESULT_OK) {
                         MolaVault.activatePending(context, pendingIds)
                     } else {
                         MolaVault.rollbackPending(context, pendingIds)
                     }
                 }
+            }
+            reloadToken++
+            if (!pendingDone) {
+                pendingConfirm = GlassConfirm(
+                    title = "Action Not Finished",
+                    message = "Some encrypted items are still waiting for the original file to be removed. They were kept safe.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+                return@launch
+            }
+            if (queuedTrash.isNotEmpty()) {
+                queuedSystemTrashLaunch = queuedTrash
+                return@launch
+            }
+            if (queuedRestore.isNotEmpty()) {
+                queuedSystemRestoreLaunch = queuedRestore
+                return@launch
+            }
+            if (result.resultCode == Activity.RESULT_OK &&
+                queuedTrash.isEmpty() && queuedRestore.isEmpty()
+            ) {
+                selectMode = false
+                selectedUris = emptySet()
                 reloadToken++
             }
-        }
-        if (result.resultCode == Activity.RESULT_OK) {
-            selectMode = false
-            selectedUris = emptySet()
-            reloadToken++
         }
     }
     fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
         val specific = specificMediaStoreUris(remaining)
-        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) return
-        pendingVaultIds = MolaVault.pendingIdsForUris(context, specific)
-        val request = runCatching {
-            if (permanent || pendingVaultIds.isNotEmpty()) {
-                MediaStore.createDeleteRequest(context.contentResolver, specific)
-            } else {
-                MediaStore.createTrashRequest(context.contentResolver, specific, true)
+        val unresolved = remaining.filterNot { it in specific }
+        if (unresolved.isNotEmpty()) {
+            pendingConfirm = GlassConfirm(
+                title = "Action Not Finished",
+                message = "Some items could not be changed. They were kept safe.",
+                confirmLabel = "OK",
+                destructive = false
+            ) {}
+            if (specific.isEmpty()) return
+        }
+        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) {
+            if (specific.isNotEmpty()) {
+                pendingConfirm = GlassConfirm(
+                    title = "Action Not Finished",
+                    message = "This Android version needs the file owner to change these items.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
             }
-        }.getOrNull() ?: return
+            return
+        }
+        val pendingIds = MolaVault.pendingIdsForUris(context, specific)
+        val pendingUris = MolaVault.pendingUrisForIds(context, pendingIds)
+            .filter { it in specific }
+        val requestUris: List<Uri>
+        val requestPermanent: Boolean
+        if (permanent) {
+            requestUris = specific
+            requestPermanent = true
+            pendingSystemTrashUris = emptyList()
+        } else if (pendingUris.isNotEmpty()) {
+            requestUris = pendingUris
+            requestPermanent = true
+            pendingSystemTrashUris = specific.filterNot { it in pendingUris }
+        } else {
+            requestUris = specific
+            requestPermanent = false
+            pendingSystemTrashUris = emptyList()
+        }
+        pendingVaultIds = pendingIds
+        val request = runCatching {
+            if (requestPermanent) {
+                MediaStore.createDeleteRequest(context.contentResolver, requestUris)
+            } else {
+                MediaStore.createTrashRequest(context.contentResolver, requestUris, true)
+            }
+        }.getOrNull()
+        if (request == null) {
+            pendingVaultIds = emptyList()
+            pendingSystemTrashUris = emptyList()
+            pendingConfirm = GlassConfirm(
+                title = "Action Not Finished",
+                message = "The system could not prepare this change. Nothing else was changed.",
+                confirmLabel = "OK",
+                destructive = false
+            ) {}
+            return
+        }
         maybeOfferManageMedia {
             deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
         }
     }
 
-
+    LaunchedEffect(queuedSystemTrashLaunch, queuedSystemRestoreLaunch) {
+        val trashUris = queuedSystemTrashLaunch
+        val restoreUris = queuedSystemRestoreLaunch
+        if (trashUris.isEmpty() && restoreUris.isEmpty()) return@LaunchedEffect
+        queuedSystemTrashLaunch = emptyList()
+        queuedSystemRestoreLaunch = emptyList()
+        if (Build.VERSION.SDK_INT < 30) return@LaunchedEffect
+        val request = runCatching {
+            if (trashUris.isNotEmpty()) {
+                MediaStore.createTrashRequest(context.contentResolver, trashUris, true)
+            } else {
+                MediaStore.createTrashRequest(context.contentResolver, restoreUris, false)
+            }
+        }.getOrNull() ?: return@LaunchedEffect
+        maybeOfferManageMedia {
+            deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }
+    }
     fun requireMolaCode(title: String, message: String, action: () -> Unit) {
         if (MolaCodeSession.unlocked) action()
         else codePrompt = title to action
@@ -1036,7 +1146,7 @@ fun MolaScreen() {
             destructive = false
         ) {}
     }
-    fun toggleHide(item: MediaItem) {
+    fun toggleHide(item: MediaItem, onDone: () -> Unit = {}) {
         if (lockedAlbumItems(context, listOf(item)).isNotEmpty()) {
             showLockedAlbumMessage(listOf(item))
             return
@@ -1046,14 +1156,14 @@ fun MolaScreen() {
             requireMolaCode(
                 "Mola Code",
                 "Enter your Mola Code to encrypt this file."
-            ) { toggleHide(item) }
+            ) { toggleHide(item, onDone) }
             return
         }
         if (item.vaultId != null && !MolaCodeSession.unlocked) {
             requireMolaCode(
                 "Mola Code",
                 "Enter your Mola Code to unhide this file."
-            ) { toggleHide(item) }
+            ) { toggleHide(item, onDone) }
             return
         }
         refreshScope.launch {
@@ -1063,11 +1173,20 @@ fun MolaScreen() {
                     hiddenUris = hiddenUris - item.uri
                     saveHiddenPrefs()
                     reloadToken++
+                    onDone()
+                } else {
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Unhide File",
+                        message = "The file is still hidden.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
                 }
             } else {
                 val renamed = withContext(Dispatchers.IO) { hideMedia(context, item) }
                 if (renamed) {
                     reloadToken++
+                    onDone()
                 } else if (MolaCode.encryptionEnabled(context)) {
                     val pending = withContext(Dispatchers.IO) {
                         MolaVault.pendingIdsForUris(context, listOf(item.uri))
@@ -1083,8 +1202,12 @@ fun MolaScreen() {
                         ) {}
                     }
                 } else {
-                    hiddenUris = hiddenUris + item.uri
-                    saveHiddenPrefs()
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Hide File",
+                        message = "The file was not hidden. It remains in your library.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
                 }
             }
         }
@@ -1130,41 +1253,70 @@ fun MolaScreen() {
                     }
                 }.mapNotNull { it.await() }
             }
+            var pendingUris = emptyList<Uri>()
             if (!hide) {
                 hiddenUris = hiddenUris - items.filterNot { it in failed }.map { it.uri }.toSet()
                 saveHiddenPrefs()
+                if (failed.isNotEmpty()) {
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Unhide Files",
+                        message = "${failed.size} file${if (failed.size == 1) "" else "s"} are still hidden.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
+                }
             } else if (failed.isNotEmpty()) {
                 if (MolaCode.encryptionEnabled(context)) {
                     val pending = withContext(Dispatchers.IO) {
-                        MolaVault.pendingIdsForUris(context, failed.map { it.uri })
+                        val ids = MolaVault.pendingIdsForUris(
+                            context,
+                            failed.map { it.uri }
+                        )
+                        ids to MolaVault.pendingUrisForIds(context, ids)
                     }
-                    if (pending.isNotEmpty()) {
-                        launchSystemDelete(failed.map { it.uri }, permanent = true)
-                    } else {
+                    pendingUris = pending.second
+                    if (pendingUris.isNotEmpty()) {
+                        launchSystemDelete(pendingUris, permanent = true)
+                    }
+                    val notPending = failed.filterNot { it.uri in pendingUris }
+                    if (notPending.isNotEmpty()) {
                         pendingConfirm = GlassConfirm(
                             title = "Could Not Hide Files",
-                            message = "${failed.size} file${if (failed.size == 1) "" else "s"} could not be hidden or encrypted. They remain in your library.",
+                            message = "${notPending.size} file${if (notPending.size == 1) "" else "s"} could not be hidden or encrypted. They remain in your library.",
                             confirmLabel = "OK",
                             destructive = false
                         ) {}
                     }
                 } else {
-                    hiddenUris = hiddenUris + failed.map { it.uri }
-                    saveHiddenPrefs()
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Hide Files",
+                        message = "${failed.size} file${if (failed.size == 1) "" else "s"} could not be hidden. They remain in your library.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
                 }
             }
             bulkProgress = null
-            selectMode = false
-            selectedUris = emptySet()
+            if (failed.isEmpty() && lockedItems.isEmpty()) {
+                selectMode = false
+                selectedUris = emptySet()
+            } else {
+                selectedUris = (failed.map { it.uri } + lockedItems.map { it.uri }).toSet()
+            }
             reloadToken++
         }
     }
     fun duplicateSelected(items: List<MediaItem>) {
         refreshScope.launch {
-            withContext(Dispatchers.IO) {
+            val failed = withContext(Dispatchers.IO) {
+                val failedItems = mutableListOf<MediaItem>()
                 items.forEach { selectedItem ->
-                    val item = MolaVault.materializeItem(context, selectedItem) ?: return@forEach
-                    runCatching {
+                    val item = MolaVault.materializeItem(context, selectedItem)
+                    if (item == null) {
+                        failedItems += selectedItem
+                        return@forEach
+                    }
+                    val done = runCatching {
                         val collectionUri = if (item.video) {
                             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                         } else {
@@ -1177,21 +1329,39 @@ fun MolaScreen() {
                             }
                         }
                         val newUri = context.contentResolver.insert(collectionUri, values)
-                        if (newUri != null) {
-                            val copied = runCatching {
-                                context.contentResolver.openInputStream(item.uri)?.use { input ->
-                                    context.contentResolver.openOutputStream(newUri)?.use { output ->
-                                        input.copyTo(output)
-                                    } ?: error("Could not open duplicate")
-                                } ?: error("Could not read original")
-                            }.isSuccess
-                            if (!copied) context.contentResolver.delete(newUri, null, null)
+                            ?: error("Could not create duplicate")
+                        val copiedBytes = try {
+                            context.contentResolver.openInputStream(item.uri)?.use { input ->
+                                context.contentResolver.openOutputStream(newUri)?.use { output ->
+                                    input.copyTo(output)
+                                } ?: error("Could not open duplicate")
+                            } ?: error("Could not read original")
+                        } catch (error: Throwable) {
+                            context.contentResolver.delete(newUri, null, null)
+                            throw error
                         }
-                    }
+                        if (item.sizeBytes > 0L && copiedBytes != item.sizeBytes) {
+                            context.contentResolver.delete(newUri, null, null)
+                            error("Duplicate was incomplete")
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (!done) failedItems += selectedItem
                 }
+                failedItems
             }
-            selectMode = false
-            selectedUris = emptySet()
+            if (failed.isEmpty()) {
+                selectMode = false
+                selectedUris = emptySet()
+            } else {
+                selectedUris = failed.map { it.uri }.toSet()
+                pendingConfirm = GlassConfirm(
+                    title = "Could Not Duplicate",
+                    message = "${failed.size} item${if (failed.size == 1) "" else "s"} could not be duplicated. No incomplete copy was kept.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+            }
             reloadToken++
         }
     }
@@ -1225,11 +1395,14 @@ fun MolaScreen() {
                 if (permanent) deleteMediaDirectly(context, items)
                 else moveToMolaTrash(context, items)
             }
-            if (remaining.isEmpty()) {
+            if (remaining.isEmpty() && lockedItems.isEmpty()) {
                 onDone()
                 reloadToken++
-            } else if (Build.VERSION.SDK_INT >= 30) {
+            } else if (remaining.isNotEmpty()) {
                 launchSystemDelete(remaining, permanent)
+                reloadToken++
+            } else {
+                reloadToken++
             }
         }
     }
@@ -1251,10 +1424,10 @@ fun MolaScreen() {
             val remaining = withContext(Dispatchers.IO) {
                 restoreFromMolaTrash(context, items)
             }
-            if (remaining.isEmpty()) {
+            if (remaining.isEmpty() && lockedItems.isEmpty()) {
                 onDone()
                 reloadToken++
-            } else if (Build.VERSION.SDK_INT >= 30) {
+            } else if (remaining.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
                 val specific = specificMediaStoreUris(remaining)
                 val request = if (specific.isEmpty()) null else runCatching {
                     MediaStore.createTrashRequest(context.contentResolver, specific, false)
@@ -1264,8 +1437,24 @@ fun MolaScreen() {
                         deleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
                     }
                 } else {
+                    pendingConfirm = GlassConfirm(
+                        title = "Could Not Restore",
+                        message = "Some items are still in Recently Deleted.",
+                        confirmLabel = "OK",
+                        destructive = false
+                    ) {}
                     reloadToken++
                 }
+            } else if (remaining.isNotEmpty()) {
+                pendingConfirm = GlassConfirm(
+                    title = "Could Not Restore",
+                    message = "Some items are still in Recently Deleted.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+                reloadToken++
+            } else {
+                reloadToken++
             }
         }
     }
@@ -1367,6 +1556,21 @@ fun MolaScreen() {
             if (generation > initialAutoLockGeneration) {
                 showHidden = false
                 showTrash = false
+                openedIndex = null
+                openedItems = emptyList()
+                contextItem = null
+                contextPeopleOpen = false
+                contextMovePersonOpen = false
+                contextRatingOpen = false
+                contextWallpaperOpen = false
+                saveFrameItem = null
+                saveFrameLiveInfo = null
+                scheduleEditorItem = null
+                selectMode = false
+                selectedUris = emptySet()
+                showSelectedOpen = false
+                vaultHiddenItems = emptyList()
+                vaultTrashItems = emptyList()
             }
         }
     }
@@ -1687,13 +1891,14 @@ fun MolaScreen() {
         val featuredUris = featuredRanked.map { it.uriString }.toSet()
         val wallpaperUris = wallpaperRanked.map { it.uriString }.toSet()
         val tripUris = tripItems.map { it.uriString }.toSet()
-        if (showHidden && !showTrash) {
-            return@withContext distinctMolaPlainItems(
+        val sourceItems = when {
+            showTrash -> trashItems
+            showHidden -> distinctMolaPlainItems(
                 vaultHiddenItems + allItems.filter { it.uriString in hiddenKeys },
                 includeNormal = true
-            ).sortedByDescending { it.timestampSeconds }
+            )
+            else -> allItems
         }
-        val sourceItems = if (showTrash) trashItems else allItems
         val searching = searchMode && debouncedSearchQuery.isNotBlank()
         val parsedSearch = if (searching) parseSearchQuery(debouncedSearchQuery) else null
         val searchScores = if (parsedSearch != null && !parsedSearch.isEmpty) {
@@ -1780,6 +1985,13 @@ fun MolaScreen() {
         }
     }
 
+    LaunchedEffect(visibleItems, selectMode) {
+        if (selectMode && visibleItems.isNotEmpty()) {
+            val visibleUris = visibleItems.map { it.uri }.toSet()
+            val kept = selectedUris.intersect(visibleUris)
+            if (kept != selectedUris) selectedUris = kept
+        }
+    }
     val libraryDateGrouping = (dateFilter == 2 || dateFilter == 3) &&
         selectedAlbum == null && !searchMode && specialFilter == null &&
         !showHidden && !showTrash && !showDuplicates
@@ -2886,7 +3098,7 @@ fun MolaScreen() {
                             if (restoreUris.isNotEmpty()) {
                                 pendingConfirm = GlassConfirm(
                                     title = "Restore ${restoreUris.size} Item${if (restoreUris.size == 1) "" else "s"}?",
-                                    message = "Restored items will return to your library.",
+                                    message = "Restored items will return to where they were before deletion.",
                                     confirmLabel = "Restore",
                                     destructive = false
                                 ) {
@@ -2909,7 +3121,10 @@ fun MolaScreen() {
                         }
                     }
                     val selectedPhotoUris = visibleItems
-                        .filter { it.uri in selectedUris && !it.video }
+                        .filter {
+                            it.uri in selectedUris && !it.video &&
+                                it.vaultId == null && !showHidden && !showTrash
+                        }
                         .map { it.uriString }
                         .toSet()
                     if (!showTrash && selectedPhotoUris.isNotEmpty()) {
@@ -2989,9 +3204,19 @@ fun MolaScreen() {
                             val targets = selectedItemsForActions
                             refreshScope.launch {
                                 val resolved = withContext(Dispatchers.IO) {
-                                    targets.mapNotNull { MolaVault.materializeItem(context, it) }
+                                    targets.map { MolaVault.materializeItem(context, it) }
                                 }
-                                val first = resolved.firstOrNull()
+                                if (resolved.any { it == null }) {
+                                    pendingConfirm = GlassConfirm(
+                                        title = "Could Not Copy",
+                                        message = "Some items could not be prepared. The clipboard was not changed.",
+                                        confirmLabel = "OK",
+                                        destructive = false
+                                    ) {}
+                                    return@launch
+                                }
+                                val resolvedItems = resolved.filterNotNull()
+                                val first = resolvedItems.firstOrNull()
                                 if (first != null) {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val clip = ClipData.newUri(
@@ -2999,7 +3224,7 @@ fun MolaScreen() {
                                         displayMolaName(first.name),
                                         first.uri
                                     )
-                                    resolved.drop(1).forEach { item ->
+                                    resolvedItems.drop(1).forEach { item ->
                                         clip.addItem(ClipData.Item(item.uri))
                                     }
                                     clipboard.setPrimaryClip(clip)
@@ -3829,23 +4054,28 @@ fun MolaScreen() {
                             }
                             ContextMenuDivider()
                             ContextMenuRow("Show in All Photos", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
-                                if (menuItem.vaultId != null || menuItem.uri.toString() in hiddenKeys) {
-                                    toggleHide(menuItem)
-                                }
-                                selectedAlbum = null
-                                searchMode = false
-                                searchQuery = ""
-                                filter = 0
-                                mediaTypeFilter = 0
-                                specialFilter = null
-                                showHidden = false
-                                showDuplicates = false
-                                showTrash = false
-                                selectMode = false
-                                selectedUris = emptySet()
-                                collectionsDetail = false
-                                inCollections = false
+                                val target = menuItem
                                 contextItem = null
+                                val navigate = {
+                                    selectedAlbum = null
+                                    searchMode = false
+                                    searchQuery = ""
+                                    filter = 0
+                                    mediaTypeFilter = 0
+                                    specialFilter = null
+                                    showHidden = false
+                                    showDuplicates = false
+                                    showTrash = false
+                                    selectMode = false
+                                    selectedUris = emptySet()
+                                    collectionsDetail = false
+                                    inCollections = false
+                                }
+                                if (target.vaultId != null || target.uri.toString() in hiddenKeys) {
+                                    toggleHide(target, navigate)
+                                } else {
+                                    navigate()
+                                }
                             }
                             ContextMenuDivider()
                             val isHidden = menuItem.vaultId != null || menuItem.uri.toString() in hiddenKeys
@@ -3857,7 +4087,7 @@ fun MolaScreen() {
                                 toggleHide(menuItem)
                                 contextItem = null
                             }
-                            if (!menuItem.video) {
+                            if (!menuItem.video && menuItem.vaultId == null && !showHidden) {
                                 ContextMenuDivider()
                                 ContextMenuRow(
                                     "Add to People & Pets", false,
@@ -3884,14 +4114,35 @@ fun MolaScreen() {
                                 ContextMenuRow("Set Live Wallpaper", false, { PlayIcon(AppTheme.text, Modifier.size(20.dp)) }) {
                                     contextItem = null
                                     val targetItem = menuItem
-                                    val albumPhotos = allItems.filter { !it.video && it.album == targetItem.album }
-                                    val uris = (listOf(targetItem) + albumPhotos.filter { it.uri != targetItem.uri })
-                                        .take(20).map { it.uri }
                                     refreshScope.launch {
+                                        val resolved = withContext(Dispatchers.IO) {
+                                            MolaVault.materializeItem(context, targetItem)
+                                        }
+                                        if (resolved == null) {
+                                            pendingConfirm = GlassConfirm(
+                                                title = "Could Not Set Wallpaper",
+                                                message = "The encrypted file could not be prepared.",
+                                                confirmLabel = "OK",
+                                                destructive = false
+                                            ) {}
+                                            return@launch
+                                        }
+                                        val albumPhotos = allItems.filter { !it.video && it.album == targetItem.album }
+                                        val uris = (listOf(resolved) + albumPhotos.filter { it.uri != targetItem.uri })
+                                            .take(20).map { it.uri }
                                         val ok = withContext(Dispatchers.IO) {
                                             id.mola.galery.data.LiveWallpaper.preparePhoto(context, uris)
                                         }
-                                        if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                        if (ok) {
+                                            id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                        } else {
+                                            pendingConfirm = GlassConfirm(
+                                                title = "Could Not Set Wallpaper",
+                                                message = "The wallpaper could not be prepared.",
+                                                confirmLabel = "OK",
+                                                destructive = false
+                                            ) {}
+                                        }
                                     }
                                 }
                             }
@@ -3924,9 +4175,24 @@ fun MolaScreen() {
                                             targetInfo.durationMs / 2L
                                         else -> 0L
                                     }
-                                    saveFrameLiveInfo = targetInfo
-                                    saveFrameItem = menuItem
+                                    val targetItem = menuItem
                                     contextItem = null
+                                    refreshScope.launch {
+                                        val resolved = withContext(Dispatchers.IO) {
+                                            MolaVault.materializeItem(context, targetItem)
+                                        }
+                                        if (resolved == null) {
+                                            pendingConfirm = GlassConfirm(
+                                                title = "Could Not Open Save Frame",
+                                                message = "The encrypted file could not be prepared.",
+                                                confirmLabel = "OK",
+                                                destructive = false
+                                            ) {}
+                                        } else {
+                                            saveFrameLiveInfo = targetInfo
+                                            saveFrameItem = resolved
+                                        }
+                                    }
                                 }
                             }
                             val contextRemoveLabel = collectionRemoveLabel()
@@ -4069,12 +4335,24 @@ fun MolaScreen() {
                                         ContextMenuRow(label, false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
                                             contextWallpaperOpen = false
                                             contextItem = null
-                                            val targetUri = menuItem.uri
+                                            val targetItem = menuItem
                                             refreshScope.launch {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    id.mola.galery.data.LiveWallpaper.prepare(context, targetUri, loop)
+                                                val resolved = withContext(Dispatchers.IO) {
+                                                    MolaVault.materializeItem(context, targetItem)
                                                 }
-                                                if (ok) id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                                val ok = resolved != null && withContext(Dispatchers.IO) {
+                                                    id.mola.galery.data.LiveWallpaper.prepare(context, resolved.uri, loop)
+                                                }
+                                                if (ok) {
+                                                    id.mola.galery.data.LiveWallpaper.launchPreview(context)
+                                                } else {
+                                                    pendingConfirm = GlassConfirm(
+                                                        title = "Could Not Set Wallpaper",
+                                                        message = "The wallpaper could not be prepared.",
+                                                        confirmLabel = "OK",
+                                                        destructive = false
+                                                    ) {}
+                                                }
                                             }
                                         }
                                     }
@@ -4084,10 +4362,21 @@ fun MolaScreen() {
                                         ContextMenuRow(label, false, { CheckIcon(AppTheme.text, Modifier.size(20.dp)) }) {
                                             contextWallpaperOpen = false
                                             contextItem = null
-                                            val targetUri = menuItem.uri
+                                            val targetItem = menuItem
                                             refreshScope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    id.mola.galery.data.StaticWallpaper.set(context, targetUri, lock)
+                                                val resolved = withContext(Dispatchers.IO) {
+                                                    MolaVault.materializeItem(context, targetItem)
+                                                }
+                                                val ok = resolved != null && withContext(Dispatchers.IO) {
+                                                    id.mola.galery.data.StaticWallpaper.set(context, resolved.uri, lock)
+                                                }
+                                                if (!ok) {
+                                                    pendingConfirm = GlassConfirm(
+                                                        title = "Could Not Set Wallpaper",
+                                                        message = "The wallpaper could not be set.",
+                                                        confirmLabel = "OK",
+                                                        destructive = false
+                                                    ) {}
                                                 }
                                             }
                                         }
@@ -4786,7 +5075,7 @@ fun MolaScreen() {
                         hiddenUris = hiddenKeys.map { Uri.parse(it) }.toSet(),
                         scheduledUris = scheduledUriSet,
                         onScheduleReminder = { item -> scheduleEditorItem = item },
-                        onToggleHidden = { item -> toggleHide(item) },
+                        onToggleHidden = { item, onDone -> toggleHide(item, onDone) },
                         inTrash = showTrash,
                         onBack = {
                             openedIndex = null
