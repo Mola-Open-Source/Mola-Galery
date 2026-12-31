@@ -84,28 +84,21 @@ Photo editing has four tabs:
 
 You can undo and redo changes, copy the edits from one photo and paste them onto another, and save a duplicate without leaving the editor.
 
-Video editing opens a timeline editor. The preview sits at the top, the edited time and play controls sit under it, and the filmstrip timeline sits below with a white playhead, time ruler, clip names, and clip durations. Tap the preview or the play button to play or pause, drag the playhead or tap the ruler to scrub, use the minus and plus buttons to zoom the timeline, and use the speaker button to mute the preview. Undo and redo are at the top.
+Video editing has five tabs:
 
-- **Edit** — tap a clip to select it, drag its edge handles to trim it, split it at the playhead, duplicate it, delete it, move it left or right, replace it, or add another clip. You can also add a short fade at the clip edges. Photo clips can stay on screen for 2, 3, 5, or 8 seconds.
-- **Add Clip** — add another video or photo after the selected clip.
-- **Text** — add text, type your words, drag the text on the preview, and choose its size, color, bold style, background, start point, and how long it stays. Text appears on its own timeline row.
-- **Audio** — add a music file at the playhead or at the beginning. Music appears on its own timeline row and mixes with the clip sound. You can choose its length, volume, and fade in or out.
-- **Speed** — make the selected clip play from 0.25x to 4x. Export changes the clip duration, and the audio pitch follows the speed.
-- **Volume** — set the selected clip sound from 0% to 200%, mute it, and add fade in or fade out.
-- **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live across the timeline.
-- **Crop** — pick a shape such as 1:1, 4:5, or 16:9, straighten, fix perspective, flip, or rotate.
-- **Canvas** — keep the original shape or use 9:16, 16:9, 1:1, or 4:5. Choose Fit or Fill, with a black or blurred background when the clip does not fill the frame.
-- **AI** — Stabilize and Smotion apply to the selected clip, explained below. After AI finishes, that clip is replaced in the timeline and your other timeline edits stay.
-- **Export** — choose Original, 1080p, or 720p and Original, 30, or 60 frames per second, then export as a new video in the Mola Galery album. You can cancel while it exports.
+- **Trim** — drag the handles to keep only the part you want. The preview loops inside the selected part, and the white playhead line in the timeline moves with the video; drag the line or tap inside the selection to jump to that time. Trimming by itself copies the original video stream, so HDR and quality stay unchanged.
+- **Adjust** and **Filters** — the same color tools and looks as photo editing, previewed live on the video.
+- **Crop** — pick a shape such as 1:1, 4:3, or 16:9, straighten, fix perspective, flip, or rotate.
+- **AI** — Stabilize and Smotion, explained below. They work together with trim, adjust, filters, and crop.
 
-Your timeline draft is saved on the phone for that video, so you can leave and come back to it. Exporting clears the draft. A single clip with only trim, adjust, filters, or crop keeps the existing HDR path. Timeline compositing with added clips, text, music, speed, volume, canvas changes, or export size and frame-rate changes exports SDR, so HDR is not claimed for those exports.
+The video preview has a player bar with play/pause, a seek bar you can drag, the time, and a speaker button to mute or unmute. Tap Done to export the edited video as a new copy with its sound.
 
 Optional AI help runs on your phone:
 
 - **Enhance** makes a photo clearer and bigger, 2 times or 4 times, with a denoise slider to smooth grainy photos. Hold the compare button to see before and after. Edited, enhanced, and erased photos keep Ultra HDR, EXIF, and color profile information from the original when the original has them.
 - **Eraser** removes something distracting. Paint over the object, person, cable, or text you want gone, and Mola fills the space with the background.
-- **Stabilize** reduces camera shake in the selected timeline clip, with sliders for strength and quality. Tap Stabilize in the AI panel to process that clip and place the result back into the timeline. The result keeps the same size and sound, with the edges cropped slightly. HDR10 and HLG videos stay HDR when stabilized or edited. Dolby Vision Profile 8.4 videos stay Dolby Vision when the phone has a Dolby Vision encoder; otherwise Mola tries to carry the original Dolby Vision metadata into the result.
-- **Smotion** repairs a choppy selected timeline clip at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same clip. HDR and Dolby Vision Profile 8.4 videos stay HDR, and stay Dolby Vision when the phone has a Dolby Vision encoder. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
+- **Stabilize** reduces camera shake in a video, with sliders for strength and quality. Mola prepares the motion analysis in the background while you edit and caches it, so tapping Stabilize can go straight to rendering. The result keeps the same size and sound, with the edges cropped slightly. HDR10 and HLG videos stay HDR when stabilized or edited. Dolby Vision Profile 8.4 videos stay Dolby Vision when the phone has a Dolby Vision encoder; otherwise Mola tries to carry the original Dolby Vision metadata into the result.
+- **Smotion** repairs choppy videos and exports them at a steady 60 frames per second. Choose Light (up to 480p), Balanced (up to 720p), Smart (up to 1080p), or Original to keep the source size. Balanced is the default. You can also turn on Include Stabilize to steady the camera in the same export. HDR and Dolby Vision Profile 8.4 videos stay HDR, and stay Dolby Vision when the phone has a Dolby Vision encoder. Processing can take time and warm the phone, especially at Original size, so shorter clips are best.
 
 AI features are not installed right away. You download only the ones you want, as explained under Hidden Settings, or turn on a Mola Lighter switch there to use built-in processing without downloading that feature model.
 

@@ -168,7 +168,7 @@ data class EditState(
         get() = copy(lockRatio = false) != EditState()
 }
 
-internal data class Preset(
+private data class Preset(
     val name: String,
     val saturation: Float = 1f,
     val contrast: Float = 1f,
@@ -178,7 +178,7 @@ internal data class Preset(
     val grayscale: Float = 0f
 )
 
-internal val presets = listOf(
+private val presets = listOf(
     Preset("Original"),
     Preset("Vivid", saturation = 1.55f, contrast = 1.12f),
     Preset("Vivid Warm", saturation = 1.5f, contrast = 1.1f, sepia = 0.28f, hueDegrees = -8f),
@@ -191,7 +191,7 @@ internal val presets = listOf(
     Preset("Noir", contrast = 1.55f, brightness = 0.9f, grayscale = 1f)
 )
 
-internal val ratios = listOf(
+private val ratios = listOf(
     "Free" to null,
     "Original" to null,
     "1:1" to 1f,
@@ -2338,7 +2338,7 @@ private data class EditorDropdownRequest(
 )
 
 @Composable
-internal fun EditorDropdownPill(label: String, enabled: Boolean, onClick: (Rect) -> Unit) {
+private fun EditorDropdownPill(label: String, enabled: Boolean, onClick: (Rect) -> Unit) {
     var anchor by remember { mutableStateOf<Rect?>(null) }
     Row(
         modifier = Modifier
@@ -2369,7 +2369,7 @@ internal fun EditorDropdownPill(label: String, enabled: Boolean, onClick: (Rect)
 }
 
 @Composable
-internal fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier, label: String = "Enhancing") {
+private fun LiquidFillLoading(progress: Float, modifier: Modifier = Modifier, label: String = "Enhancing") {
     val transition = rememberInfiniteTransition(label = "liquidFill")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -2521,7 +2521,7 @@ private fun AxisButton(index: Int, selectedAxis: Int, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", heightDp: Int = 56, onValueChange: (Float) -> Unit) {
+private fun Ruler(value: Float, onDragStart: () -> Unit, suffix: String = "°", heightDp: Int = 56, onValueChange: (Float) -> Unit) {
     var dragging by remember { mutableStateOf(false) }
     val currentValue by rememberUpdatedState(value)
     val currentOnDragStart by rememberUpdatedState(onDragStart)
@@ -2862,7 +2862,7 @@ private fun androidx.compose.foundation.layout.BoxScope.EdgeHandle(
 }
 
 
-internal fun formatTrimTime(ms: Long): String {
+private fun formatTrimTime(ms: Long): String {
     val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
