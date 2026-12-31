@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -506,7 +504,6 @@ fun ScheduledReminderEditor(
 }
 
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReminderConfigurationSettings() {
     val context = LocalContext.current
@@ -550,42 +547,48 @@ fun ReminderConfigurationSettings() {
     ) {
         ScheduledEditorLabel("Remind me", compact = true)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                ScheduledChoiceChip(
-                    label = "7 days",
-                    selected = 7L * 24L * 60L in defaults.standardOffsetsMinutes,
-                    modifier = Modifier,
-                    compact = true
-                ) { toggleOffset(7L * 24L * 60L) }
-                ScheduledChoiceChip(
-                    label = "3 days",
-                    selected = 3L * 24L * 60L in defaults.standardOffsetsMinutes,
-                    modifier = Modifier,
-                    compact = true
-                ) { toggleOffset(3L * 24L * 60L) }
-                ScheduledChoiceChip(
-                    label = "1 day",
-                    selected = 24L * 60L in defaults.standardOffsetsMinutes,
-                    modifier = Modifier,
-                    compact = true
-                ) { toggleOffset(24L * 60L) }
-                ScheduledChoiceChip(
-                    label = "On the day",
-                    selected = 0L in defaults.standardOffsetsMinutes,
-                    modifier = Modifier,
-                    compact = true
-                ) { toggleOffset(0L) }
-                ScheduledChoiceChip(
-                    label = "Custom",
-                    selected = defaults.customEnabled,
-                    modifier = Modifier,
-                    compact = true
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    update(defaults.copy(customEnabled = !defaults.customEnabled))
+                    ScheduledChoiceChip(
+                        label = "7 days",
+                        selected = 7L * 24L * 60L in defaults.standardOffsetsMinutes,
+                        modifier = Modifier.weight(1f),
+                        compact = true
+                    ) { toggleOffset(7L * 24L * 60L) }
+                    ScheduledChoiceChip(
+                        label = "3 days",
+                        selected = 3L * 24L * 60L in defaults.standardOffsetsMinutes,
+                        modifier = Modifier.weight(1f),
+                        compact = true
+                    ) { toggleOffset(3L * 24L * 60L) }
+                    ScheduledChoiceChip(
+                        label = "1 day",
+                        selected = 24L * 60L in defaults.standardOffsetsMinutes,
+                        modifier = Modifier.weight(1f),
+                        compact = true
+                    ) { toggleOffset(24L * 60L) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    ScheduledChoiceChip(
+                        label = "On the day",
+                        selected = 0L in defaults.standardOffsetsMinutes,
+                        modifier = Modifier.weight(2f),
+                        compact = true
+                    ) { toggleOffset(0L) }
+                    ScheduledChoiceChip(
+                        label = "Custom",
+                        selected = defaults.customEnabled,
+                        modifier = Modifier.weight(1f),
+                        compact = true
+                    ) {
+                        update(defaults.copy(customEnabled = !defaults.customEnabled))
+                    }
                 }
             }
             if (defaults.customEnabled) {
