@@ -405,7 +405,7 @@ fun ScheduledReminderEditor(
                 }
 
                 Column(
-                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp)
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 12.dp)
                 ) {
                     val currentError = error
                     if (currentError != null) {
@@ -427,8 +427,8 @@ fun ScheduledReminderEditor(
                         if (existing != null) {
                             Box(
                                 modifier = Modifier
-                                    .width(92.dp)
-                                    .heightIn(min = 52.dp)
+                                    .width(84.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color(0xFFFF6B61).copy(alpha = 0.16f))
                                     .clickable(
@@ -441,8 +441,8 @@ fun ScheduledReminderEditor(
                                 Text(
                                     text = "Delete",
                                     color = Color(0xFFFF6B61),
-                                    fontSize = 14.5.sp,
-                                    lineHeight = 18.sp,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 17.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1
@@ -1103,7 +1103,7 @@ private fun ScheduledEditorButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 if (primary) Color(0xFF409CFF)
@@ -1119,8 +1119,8 @@ private fun ScheduledEditorButton(
         Text(
             text = label,
             color = if (primary) Color.White else AppTheme.text,
-            fontSize = 15.sp,
-            lineHeight = 18.sp,
+            fontSize = 14.sp,
+            lineHeight = 17.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1
