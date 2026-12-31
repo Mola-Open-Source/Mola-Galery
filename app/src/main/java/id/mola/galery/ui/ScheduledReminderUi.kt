@@ -530,7 +530,6 @@ fun ReminderConfigurationSettings() {
             .background(AppTheme.card)
             .padding(12.dp)
     ) {
-        ScheduledEditorLabel("Remind me", compact = true)
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val amountMinus = {
                 update(
@@ -589,8 +588,22 @@ fun ReminderConfigurationSettings() {
                 }
             }
         }
-        Spacer(modifier = Modifier.height(13.dp))
-        ScheduledEditorLabel("Reminder action", compact = true)
+        Text(
+            text = "Time before the scheduled date.",
+            color = AppTheme.secondary,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
+            modifier = Modifier.padding(start = 2.dp, top = 8.dp)
+        )
+    }
+    Spacer(modifier = Modifier.height(12.dp))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AppTheme.card)
+            .padding(12.dp)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
