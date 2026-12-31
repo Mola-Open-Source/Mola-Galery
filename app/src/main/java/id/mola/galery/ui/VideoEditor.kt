@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -38,10 +39,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -70,6 +75,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +100,12 @@ import id.mola.galery.data.VideoTimelineProject
 import id.mola.galery.data.VideoTimelineStore
 import id.mola.galery.data.isMolaLighterStabilizerEnabled
 import id.mola.galery.model.MediaItem
+import id.mola.galery.ui.glass.LiquidSwitch
+import id.mola.galery.ui.glass.LocalGlassBackdrop
+import id.mola.galery.ui.glass.MolaGlass
+import id.mola.galery.ui.glass.glassSource
+import id.mola.galery.ui.glass.liquidGlass
+import id.mola.galery.ui.glass.rememberGlassBackdrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -116,6 +128,31 @@ private data class VideoEditorSnapshot(
     val selectedClipId: String?,
     val selectedTextId: String?
 )
+
+private val VideoAccent = Color(0xFF0A84FF)
+private val VideoSecondary = Color(0xFF98989F)
+private val VideoTertiary = Color(0xFF636366)
+
+@Composable
+private fun Modifier.videoGlass(
+    shape: CornerBasedShape,
+    tintAlpha: Float = 0.14f,
+    tintColor: Color? = null,
+    useLens: Boolean = true,
+    pressEffect: Boolean = false
+): Modifier = this
+    .liquidGlass(
+        shape = shape,
+        tintAlpha = tintAlpha,
+        blurDp = 1.6f,
+        brightness = 0f,
+        saturationBoost = 0.18f,
+        tintColor = tintColor,
+        useLens = useLens,
+        showShadow = false,
+        pressEffect = pressEffect
+    )
+    .border(MolaGlass.borderWidth, Color.White.copy(alpha = 0.18f), shape)
 
 private enum class VideoTool(val label: String) {
     EDIT("Edit"),
@@ -660,10 +697,33 @@ fun VideoEditor(
         }
     }
 
+    val editorBackdrop = rememberGlassBackdrop()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0C))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .glassSource(editorBackdrop)
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(item.uri).size(720).build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().blur(36.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0A0C).copy(alpha = 0.86f))
+            )
+        }
+        CompositionLocalProvider(LocalGlassBackdrop provides editorBackdrop) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF171719))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -671,59 +731,111 @@ fun VideoEditor(
         Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = if (compactHeight) 2.dp else 8.dp),
+                .padding(horizontal = 14.dp, vertical = if (compactHeight) 4.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            VideoEditorIconButton({ CloseIcon(Color.White, Modifier.size(21.dp)) }) {
+            VideoEditorIconButton({ CloseIcon(Color.White, Modifier.size(19.dp)) }) {
                 if (progress != null) workJob?.cancel() else onCancel()
             }
-            Spacer(Modifier.width(6.dp))
-            VideoEditorIconButton(
-                { UndoIcon(if (history.isEmpty()) Color.Gray else Color.White, Modifier.size(21.dp)) }
-            ) { if (history.isNotEmpty()) undo() }
-            VideoEditorIconButton(
-                { RedoIcon(if (future.isEmpty()) Color.Gray else Color.White, Modifier.size(21.dp)) }
-            ) { if (future.isNotEmpty()) redo() }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                message?.let {
+            Spacer(Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .videoGlass(RoundedCornerShape(50), tintAlpha = 0.12f, pressEffect = true)
+                    .padding(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VideoEditorIconButton(
+                    {
+                        UndoIcon(
+                            if (history.isEmpty()) VideoTertiary else Color.White,
+                            Modifier.size(19.dp)
+                        )
+                    },
+                    size = 34.dp,
+                    glass = false
+                ) { if (history.isNotEmpty()) undo() }
+                VideoEditorIconButton(
+                    {
+                        RedoIcon(
+                            if (future.isEmpty()) VideoTertiary else Color.White,
+                            Modifier.size(19.dp)
+                        )
+                    },
+                    size = 34.dp,
+                    glass = false
+                ) { if (future.isNotEmpty()) redo() }
+            }
+            Box(
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val currentMessage = message
+                if (currentMessage != null) {
                     Text(
-                        it,
+                        currentMessage,
                         color = Color.White,
                         fontSize = 12.sp,
                         lineHeight = 14.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = 260.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .videoGlass(RoundedCornerShape(50), tintAlpha = 0.18f)
+                            .padding(horizontal = 11.dp, vertical = 6.dp)
                     )
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "Video",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            "${project.clips.size} clip${if (project.clips.size == 1) "" else "s"}",
+                            color = VideoSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF0A84FF))
+                    .heightIn(min = 38.dp)
+                    .videoGlass(
+                        RoundedCornerShape(50),
+                        tintAlpha = if (progress != null) 0.30f else 0.88f,
+                        tintColor = if (progress != null) Color(0xFFFF453A) else Color.White,
+                        pressEffect = true
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {
                         if (progress != null) workJob?.cancel() else tool = VideoTool.EXPORT
                     }
-                    .padding(horizontal = 18.dp, vertical = 9.dp)
+                    .padding(horizontal = 17.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     if (progress != null) "Cancel" else "Export",
-                    color = Color.White,
+                    color = if (progress != null) Color.White else Color.Black,
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }
 
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             val baseAspect = currentClip?.let { clip ->
@@ -751,8 +863,14 @@ fun VideoEditor(
             Box(
                 modifier = Modifier
                     .size(frameWidth, frameHeight)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black)
+                    .shadow(18.dp, RoundedCornerShape(20.dp), clip = false)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF050506))
+                    .border(
+                        MolaGlass.borderWidth,
+                        Color.White.copy(alpha = 0.16f),
+                        RoundedCornerShape(20.dp)
+                    )
                     .pointerInput(Unit) {
                         detectTapGestures { playing = !playing }
                     },
@@ -877,15 +995,15 @@ fun VideoEditor(
                                     translationX = -size.width / 2f
                                     translationY = -size.height / 2f
                                 }
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (overlay.background) Color.Black.copy(alpha = 0.45f)
                                     else Color.Transparent
                                 )
                                 .border(
                                     if (selected) 1.5.dp else 0.dp,
-                                    if (selected) Color(0xFF0A84FF) else Color.Transparent,
-                                    RoundedCornerShape(8.dp)
+                                    if (selected) Color.White else Color.Transparent,
+                                    RoundedCornerShape(10.dp)
                                 )
                                 .pointerInput(overlay.id, frameWidthPx, frameHeightPx) {
                                     detectDragGestures(
@@ -931,15 +1049,33 @@ fun VideoEditor(
                             )
                         }
                     }
+                if (progress == null && selectedTextId == null) {
+                    selectedClip?.let { clip ->
+                        Text(
+                            clip.name,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                                .widthIn(max = 190.dp)
+                                .videoGlass(RoundedCornerShape(50), tintAlpha = 0.20f)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
                 if (!playing && progress == null) {
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.42f)),
+                            .size(58.dp)
+                            .videoGlass(CircleShape, tintAlpha = 0.20f, pressEffect = true),
                         contentAlignment = Alignment.Center
                     ) {
-                        PlayIcon(Color.White, Modifier.size(28.dp))
+                        PlayIcon(Color.White, Modifier.size(27.dp))
                     }
                 }
                 progress?.let { value ->
@@ -950,36 +1086,62 @@ fun VideoEditor(
 
         Row(
             modifier = Modifier.fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = if (compactHeight) 1.dp else 6.dp),
+                .padding(horizontal = 16.dp, vertical = if (compactHeight) 2.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                formatTimelineTime(timelineMs),
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                " / " + formatTimelineTime(project.durationMs),
-                color = Color.Gray,
-                fontSize = 13.sp
-            )
-            Spacer(Modifier.weight(1f))
-            VideoEditorIconButton({
-                Text("-", color = Color.White, fontSize = 20.sp)
-            }) { timelineScale = (timelineScale / 1.35f).coerceIn(0.015f, 0.35f) }
-            VideoEditorIconButton({
-                Text("+", color = Color.White, fontSize = 18.sp)
-            }) { timelineScale = (timelineScale * 1.35f).coerceIn(0.015f, 0.35f) }
-            VideoEditorIconButton({
-                SpeakerIcon(Color.White, mutedPreview, Modifier.size(21.dp))
-            }) { mutedPreview = !mutedPreview }
-            VideoEditorIconButton({
-                if (playing) PauseIcon(Color.White, Modifier.size(22.dp))
-                else PlayIcon(Color.White, Modifier.size(22.dp))
-            }) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                Row(
+                    modifier = Modifier
+                        .videoGlass(RoundedCornerShape(50), tintAlpha = 0.14f)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        formatTimelineTime(timelineMs),
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        lineHeight = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        " / " + formatTimelineTime(project.durationMs),
+                        color = VideoSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 15.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+            VideoEditorIconButton(
+                {
+                    if (playing) PauseIcon(Color.White, Modifier.size(21.dp))
+                    else PlayIcon(Color.White, Modifier.size(21.dp))
+                },
+                size = 46.dp
+            ) {
                 if (timelineMs >= project.durationMs) timelineMs = 0L
                 playing = !playing
+            }
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VideoEditorIconButton(
+                    { Text("-", color = Color.White, fontSize = 18.sp, lineHeight = 18.sp) },
+                    size = 34.dp
+                ) { timelineScale = (timelineScale / 1.35f).coerceIn(0.015f, 0.35f) }
+                Spacer(Modifier.width(6.dp))
+                VideoEditorIconButton(
+                    { Text("+", color = Color.White, fontSize = 17.sp, lineHeight = 17.sp) },
+                    size = 34.dp
+                ) { timelineScale = (timelineScale * 1.35f).coerceIn(0.015f, 0.35f) }
+                Spacer(Modifier.width(6.dp))
+                VideoEditorIconButton(
+                    { SpeakerIcon(Color.White, mutedPreview, Modifier.size(19.dp)) },
+                    size = 34.dp
+                ) { mutedPreview = !mutedPreview }
             }
         }
 
@@ -1026,7 +1188,7 @@ fun VideoEditor(
                 stabilizerTierLabel = stabilizerTier?.label,
                 exportSettings = exportSettings,
                 progress = progress,
-                heightDp = if (compactHeight) 118 else 178,
+                heightDp = if (compactHeight) 132 else 196,
                 onClose = { tool = null },
                 onProject = { next, record -> updateProject(next, record) },
                 onClip = { transform -> updateSelected(true, transform) },
@@ -1066,50 +1228,61 @@ fun VideoEditor(
             )
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp)
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .videoGlass(RoundedCornerShape(27.dp), tintAlpha = 0.14f, useLens = false)
+                .clip(RoundedCornerShape(27.dp))
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             VideoToolButton("Edit", tool == VideoTool.EDIT, {
-                TrimIcon(it, Modifier.size(23.dp))
+                TrimIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.EDIT) null else VideoTool.EDIT }
             VideoToolButton("Add Clip", false, {
-                PlusIcon(it, Modifier.size(23.dp))
+                PlusIcon(it, Modifier.size(22.dp))
             }) {
                 replaceMode = false
                 addClipLauncher.launch(arrayOf("video/*", "image/*"))
             }
             VideoToolButton("Text", tool == VideoTool.TEXT, {
-                TextIcon(it, Modifier.size(23.dp))
+                TextIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.TEXT) null else VideoTool.TEXT }
             VideoToolButton("Audio", tool == VideoTool.AUDIO, {
-                MusicIcon(it, Modifier.size(23.dp))
+                MusicIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.AUDIO) null else VideoTool.AUDIO }
             VideoToolButton("Speed", tool == VideoTool.SPEED, {
-                SpeedIcon(it, Modifier.size(23.dp))
+                SpeedIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.SPEED) null else VideoTool.SPEED }
             VideoToolButton("Volume", tool == VideoTool.VOLUME, {
-                SpeakerIcon(it, false, Modifier.size(23.dp))
+                SpeakerIcon(it, false, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.VOLUME) null else VideoTool.VOLUME }
             VideoToolButton("Adjust", tool == VideoTool.ADJUST, {
-                SlidersIcon(it, Modifier.size(23.dp))
+                SlidersIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.ADJUST) null else VideoTool.ADJUST }
             VideoToolButton("Filters", tool == VideoTool.FILTERS, {
-                FilterCirclesIcon(it, Modifier.size(23.dp))
+                FilterCirclesIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.FILTERS) null else VideoTool.FILTERS }
             VideoToolButton("Crop", tool == VideoTool.CROP, {
-                CropIcon(it, Modifier.size(23.dp))
+                CropIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.CROP) null else VideoTool.CROP }
             VideoToolButton("Canvas", tool == VideoTool.CANVAS, {
-                AspectIcon(it, Modifier.size(23.dp))
+                AspectIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.CANVAS) null else VideoTool.CANVAS }
             VideoToolButton("AI", tool == VideoTool.AI, {
-                SparklesIcon(it, Modifier.size(23.dp))
+                SparklesIcon(it, Modifier.size(22.dp))
             }) { tool = if (tool == VideoTool.AI) null else VideoTool.AI }
         }
+        }
+        }
+    }
         }
     }
 }
@@ -1117,12 +1290,20 @@ fun VideoEditor(
 @Composable
 private fun VideoEditorIconButton(
     icon: @Composable () -> Unit,
+    size: androidx.compose.ui.unit.Dp = 38.dp,
+    glass: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .clip(CircleShape)
+            .size(size)
+            .then(
+                if (glass) {
+                    Modifier.videoGlass(CircleShape, tintAlpha = 0.14f, pressEffect = true)
+                } else {
+                    Modifier.clip(CircleShape)
+                }
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1139,12 +1320,22 @@ private fun VideoToolButton(
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
 ) {
-    val color = if (selected) Color(0xFF0A84FF) else Color.White
+    val color = if (selected) VideoAccent else Color(0xFFE5E5EA)
     Column(
         modifier = Modifier
-            .width(68.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.10f) else Color.Transparent)
+            .width(62.dp)
+            .then(
+                if (selected) {
+                    Modifier.videoGlass(
+                        RoundedCornerShape(19.dp),
+                        tintAlpha = 0.22f,
+                        tintColor = VideoAccent,
+                        pressEffect = true
+                    )
+                } else {
+                    Modifier.clip(RoundedCornerShape(19.dp))
+                }
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1154,8 +1345,15 @@ private fun VideoToolButton(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         icon(color)
-        Spacer(Modifier.height(4.dp))
-        Text(label, color = color, fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = color,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 
@@ -1178,7 +1376,7 @@ private fun TimelineView(
     val latestTimelineMs by rememberUpdatedState(timelineMs)
     val latestScale by rememberUpdatedState(scale)
     val latestOnSeek by rememberUpdatedState(onSeek)
-    val clipHeight = if (compact) 44.dp else 58.dp
+    val clipHeight = if (compact) 44.dp else 56.dp
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     val contentWidthDp = with(density) {
         (project.durationMs * scale + 96f).toDp()
@@ -1195,15 +1393,21 @@ private fun TimelineView(
             }
         }
     }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .videoGlass(RoundedCornerShape(22.dp), tintAlpha = 0.12f, useLens = false)
+            .clip(RoundedCornerShape(22.dp))
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF202023))
             .onGloballyPositioned { viewportWidthPx = it.size.width }
             .horizontalScroll(scrollState)
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
     ) {
-        Box(modifier = Modifier.width(contentWidthDp).height(if (compact) 14.dp else 18.dp)) {
+        Box(modifier = Modifier.width(contentWidthDp).height(if (compact) 14.dp else 16.dp)) {
             val tickMs = when {
                 scale < 0.025f -> 10000L
                 scale < 0.06f -> 5000L
@@ -1217,13 +1421,15 @@ private fun TimelineView(
                     modifier = Modifier
                         .offset(x = xDp)
                         .width(1.dp)
-                        .height(7.dp)
-                        .background(Color.Gray)
+                        .height(6.dp)
+                        .background(Color.White.copy(alpha = 0.28f))
                 )
                 Text(
                     formatTimelineTime(tick),
-                    color = Color.Gray,
+                    color = VideoTertiary,
                     fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     modifier = Modifier.offset(x = xDp + 3.dp, y = 6.dp)
                 )
                 tick += tickMs
@@ -1251,13 +1457,18 @@ private fun TimelineView(
                         modifier = Modifier
                             .width(clipWidthDp)
                             .height(clipHeight)
-                            .clip(RoundedCornerShape(7.dp))
-                            .border(
-                                if (selected) 2.dp else 1.dp,
-                                if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.35f),
-                                RoundedCornerShape(7.dp)
+                            .shadow(
+                                if (selected) 8.dp else 0.dp,
+                                RoundedCornerShape(10.dp),
+                                clip = false
                             )
-                            .background(Color.DarkGray)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(
+                                if (selected) 2.dp else 0.5.dp,
+                                if (selected) Color.White else Color.White.copy(alpha = 0.18f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .background(Color(0xFF2C2C2E))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -1289,31 +1500,60 @@ private fun TimelineView(
                         }
                         Box(
                             Modifier.fillMaxSize()
-                                .background(Color.Black.copy(alpha = if (selected) 0.05f else 0.28f))
+                                .background(Color.Black.copy(alpha = if (selected) 0.02f else 0.20f))
                         )
-                        Text(
-                            clip.name,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(start = 16.dp, top = 3.dp, end = 16.dp)
-                        )
-                        Text(
-                            formatTimelineTime(clip.timelineDurationMs),
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        if (clipWidthDp > 92.dp) {
+                            Text(
+                                clip.name,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 20.dp, top = 5.dp, end = 20.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.38f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (clipWidthDp > 64.dp) {
+                            Text(
+                                formatTimelineTime(clip.timelineDurationMs),
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 5.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (clip.speed != 1f && clipWidthDp > 76.dp) {
+                            Text(
+                                String.format(Locale.US, "%.2fx", clip.speed),
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 5.dp, end = 20.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(VideoAccent.copy(alpha = 0.82f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         if (selected) {
                             TrimHandle(
                                 modifier = Modifier.align(Alignment.CenterStart),
+                                start = true,
                                 onDragStart = onTrimStart,
                                 onDrag = { deltaPx ->
                                     val deltaSource = (deltaPx / scale * clip.speed).roundToLong()
@@ -1324,6 +1564,7 @@ private fun TimelineView(
                             )
                             TrimHandle(
                                 modifier = Modifier.align(Alignment.CenterEnd),
+                                start = false,
                                 onDragStart = onTrimStart,
                                 onDrag = { deltaPx ->
                                     val deltaSource = (deltaPx / scale * clip.speed).roundToLong()
@@ -1341,16 +1582,18 @@ private fun TimelineView(
             val playheadDp = with(density) { (48f + timelineMs * scale).toDp() }
             Box(
                 modifier = Modifier
-                    .offset(x = playheadDp)
+                    .offset(x = playheadDp - 1.dp)
                     .width(2.dp)
                     .height(clipHeight)
+                    .shadow(4.dp, RoundedCornerShape(50), clip = false)
                     .background(Color.White)
             )
             Box(
                 modifier = Modifier
-                    .offset(x = playheadDp - 6.dp, y = (-4).dp)
-                    .size(14.dp)
-                    .clip(CircleShape)
+                    .offset(x = playheadDp - 7.dp, y = (-5).dp)
+                    .size(width = 16.dp, height = 18.dp)
+                    .shadow(5.dp, RoundedCornerShape(6.dp), clip = false)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(Color.White)
                     .pointerInput(Unit) {
                         detectDragGestures { change, drag ->
@@ -1359,12 +1602,19 @@ private fun TimelineView(
                                 latestTimelineMs + (drag.x / latestScale).roundToLong()
                             )
                         }
-                    }
-            )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.width(2.dp).height(9.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF48484A))
+                )
+            }
         }
         if (project.texts.isNotEmpty()) {
             Box(
-                modifier = Modifier.width(contentWidthDp).height(30.dp).padding(top = 4.dp)
+                modifier = Modifier.width(contentWidthDp).height(32.dp).padding(top = 6.dp)
             ) {
                 project.texts.forEach { overlay ->
                     val leftDp = with(density) { (48f + overlay.startMs * scale).toDp() }
@@ -1375,11 +1625,17 @@ private fun TimelineView(
                         modifier = Modifier
                             .offset(x = leftDp)
                             .width(widthDp)
-                            .height(24.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (overlay.id == selectedTextId) Color(0xFF0A84FF)
-                                else Color(0xFF5E5CE6)
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF5E5CE6).copy(alpha = 0.92f))
+                            .border(
+                                if (overlay.id == selectedTextId) 1.5.dp else 0.5.dp,
+                                if (overlay.id == selectedTextId) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                },
+                                RoundedCornerShape(8.dp)
                             )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
@@ -1401,7 +1657,7 @@ private fun TimelineView(
         }
         project.music?.let { music ->
             Box(
-                modifier = Modifier.width(contentWidthDp).height(34.dp).padding(top = 4.dp)
+                modifier = Modifier.width(contentWidthDp).height(36.dp).padding(top = 6.dp)
             ) {
                 val leftDp = with(density) { (48f + music.startOffsetMs * scale).toDp() }
                 val widthDp = with(density) {
@@ -1411,9 +1667,14 @@ private fun TimelineView(
                     modifier = Modifier
                         .offset(x = leftDp)
                         .width(widthDp)
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF248A3D))
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF248A3D).copy(alpha = 0.92f))
+                        .border(
+                            0.5.dp,
+                            Color.White.copy(alpha = 0.16f),
+                            RoundedCornerShape(8.dp)
+                        )
                         .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1430,21 +1691,51 @@ private fun TimelineView(
             }
         }
     }
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(22.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFF0A0A0C).copy(alpha = 0.42f), Color.Transparent)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(22.dp)
+                .fillMaxHeight()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0xFF0A0A0C).copy(alpha = 0.42f))
+                    )
+                )
+        )
+    }
 }
 
 @Composable
 private fun TrimHandle(
     modifier: Modifier,
+    start: Boolean,
     onDragStart: () -> Unit,
     onDrag: (Float) -> Unit
 ) {
     val latestOnDragStart by rememberUpdatedState(onDragStart)
     val latestOnDrag by rememberUpdatedState(onDrag)
+    val shape = if (start) {
+        RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+    } else {
+        RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+    }
     Box(
         modifier = modifier
-            .width(16.dp)
+            .width(18.dp)
             .fillMaxHeight()
-            .background(Color.White.copy(alpha = 0.92f))
+            .clip(shape)
+            .background(Color.White)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { latestOnDragStart() }
@@ -1455,10 +1746,15 @@ private fun TrimHandle(
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            Modifier.width(2.dp).height(22.dp)
-                .clip(RoundedCornerShape(50)).background(Color.DarkGray)
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            repeat(2) {
+                Box(
+                    Modifier.width(1.5.dp).height(20.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF636366))
+                )
+            }
+        }
     }
 }
 
@@ -1533,23 +1829,54 @@ private fun VideoToolPanel(
     onMessage: (String) -> Unit
 ) {
     var textHistoryFor by remember { mutableStateOf<String?>(null) }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.dp)
-            .background(Color(0xFF242428))
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .videoGlass(RoundedCornerShape(26.dp), tintAlpha = 0.13f, useLens = false)
+            .clip(RoundedCornerShape(26.dp))
+            .padding(horizontal = 15.dp, vertical = 9.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .width(36.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.28f))
+        )
+        Spacer(Modifier.height(7.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                tool.label,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tool.label,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+                Text(
+                    selectedClip?.name ?: "No clip selected",
+                    color = VideoSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            VideoEditorIconButton(
+                { CloseIcon(Color.White, Modifier.size(17.dp)) },
+                size = 32.dp,
+                onClick = onClose
             )
-            Spacer(Modifier.weight(1f))
-            VideoEditorIconButton({ CloseIcon(Color.White, Modifier.size(19.dp)) }, onClose)
         }
+        Spacer(Modifier.height(8.dp))
         Box(
             Modifier.weight(1f).fillMaxWidth()
                 .verticalScroll(rememberScrollState())
@@ -1609,7 +1936,7 @@ private fun VideoToolPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Fade", color = Color.Gray, fontSize = 13.sp)
+                            Text("Fade", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0L, 300L, 600L, 1000L).forEach { fade ->
                                 ChoiceChip(
                                     if (fade == 0L) "None" else "${fade}ms",
@@ -1624,7 +1951,7 @@ private fun VideoToolPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Photo duration", color = Color.Gray, fontSize = 13.sp)
+                                Text("Photo duration", color = VideoSecondary, fontSize = 13.sp)
                                 Spacer(Modifier.width(10.dp))
                                 listOf(2000L, 3000L, 5000L, 8000L).forEach { duration ->
                                     ChoiceChip(
@@ -1675,7 +2002,7 @@ private fun VideoToolPanel(
                         if (selectedText == null) {
                             Text(
                                 "Add text, then drag it on the preview.",
-                                color = Color.Gray,
+                                color = VideoSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 12.dp)
                             )
@@ -1687,9 +2014,9 @@ private fun VideoToolPanel(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .height(44.dp)
+                                        .videoGlass(RoundedCornerShape(14.dp), tintAlpha = 0.12f)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .padding(horizontal = 12.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
@@ -1754,7 +2081,7 @@ private fun VideoToolPanel(
                                 modifier = Modifier.padding(top = 8.dp)
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Size", color = Color.Gray, fontSize = 13.sp)
+                                Text("Size", color = VideoSecondary, fontSize = 13.sp)
                                 listOf(28f, 42f, 60f, 84f).forEach { size ->
                                     ChoiceChip(size.roundToInt().toString(), selectedText.size == size) {
                                         onProject(
@@ -1811,7 +2138,7 @@ private fun VideoToolPanel(
                                 modifier = Modifier.padding(top = 7.dp)
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Show", color = Color.Gray, fontSize = 13.sp)
+                                Text("Show", color = VideoSecondary, fontSize = 13.sp)
                                 listOf(2000L, 3000L, 5000L, 10000L).forEach { duration ->
                                     ChoiceChip(
                                         "${duration / 1000}s",
@@ -1874,7 +2201,7 @@ private fun VideoToolPanel(
                         if (music == null) {
                             Text(
                                 "Music starts at the playhead and mixes with clip sound.",
-                                color = Color.Gray,
+                                color = VideoSecondary,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(top = 12.dp)
                             )
@@ -1892,7 +2219,7 @@ private fun VideoToolPanel(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Start", color = Color.Gray, fontSize = 13.sp)
+                                Text("Start", color = VideoSecondary, fontSize = 13.sp)
                                 ChoiceChip("At Playhead", false) {
                                     onProject(
                                         project.copy(
@@ -1907,7 +2234,7 @@ private fun VideoToolPanel(
                                         true
                                     )
                                 }
-                                Text("Volume", color = Color.Gray, fontSize = 13.sp)
+                                Text("Volume", color = VideoSecondary, fontSize = 13.sp)
                                 listOf(0.25f, 0.5f, 0.8f, 1f, 1.5f).forEach { volume ->
                                     ChoiceChip(
                                         "${(volume * 100).roundToInt()}%",
@@ -1926,7 +2253,7 @@ private fun VideoToolPanel(
                                 modifier = Modifier.padding(top = 7.dp)
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Fade in", color = Color.Gray, fontSize = 13.sp)
+                                Text("Fade in", color = VideoSecondary, fontSize = 13.sp)
                                 listOf(0L, 500L, 1000L, 2000L).forEach { fade ->
                                     ChoiceChip(
                                         if (fade == 0L) "None" else "${fade / 1000f}s",
@@ -1938,7 +2265,7 @@ private fun VideoToolPanel(
                                         )
                                     }
                                 }
-                                Text("Fade out", color = Color.Gray, fontSize = 13.sp)
+                                Text("Fade out", color = VideoSecondary, fontSize = 13.sp)
                                 listOf(0L, 500L, 1000L, 2000L).forEach { fade ->
                                     ChoiceChip(
                                         if (fade == 0L) "None" else "${fade / 1000f}s",
@@ -1957,7 +2284,7 @@ private fun VideoToolPanel(
                                 modifier = Modifier.padding(top = 7.dp)
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                Text("Length", color = Color.Gray, fontSize = 13.sp)
+                                Text("Length", color = VideoSecondary, fontSize = 13.sp)
                                 ChoiceChip("Full", music.trimEndMs == music.durationMs) {
                                     onProject(
                                         project.copy(
@@ -2013,7 +2340,7 @@ private fun VideoToolPanel(
                         }
                         Text(
                             "Export changes clip duration. Audio pitch follows speed.",
-                            color = Color.Gray,
+                            color = VideoSecondary,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(top = 10.dp)
                         )
@@ -2026,7 +2353,7 @@ private fun VideoToolPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Clip volume", color = Color.Gray, fontSize = 13.sp)
+                            Text("Clip volume", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0f, 0.25f, 0.5f, 1f, 1.5f, 2f).forEach { volume ->
                                 ChoiceChip(
                                     "${(volume * 100).roundToInt()}%",
@@ -2045,14 +2372,14 @@ private fun VideoToolPanel(
                             modifier = Modifier.padding(top = 10.dp)
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Fade in", color = Color.Gray, fontSize = 13.sp)
+                            Text("Fade in", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0L, 300L, 600L, 1000L).forEach { fade ->
                                 ChoiceChip(
                                     if (fade == 0L) "None" else "${fade}ms",
                                     selectedClip?.fadeInMs == fade
                                 ) { onClip { it.copy(fadeInMs = fade) } }
                             }
-                            Text("Fade out", color = Color.Gray, fontSize = 13.sp)
+                            Text("Fade out", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0L, 300L, 600L, 1000L).forEach { fade ->
                                 ChoiceChip(
                                     if (fade == 0L) "None" else "${fade}ms",
@@ -2126,16 +2453,21 @@ private fun VideoToolPanel(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(54.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .size(58.dp)
+                                            .shadow(
+                                                if (editState.preset == index) 7.dp else 0.dp,
+                                                RoundedCornerShape(14.dp),
+                                                clip = false
+                                            )
+                                            .clip(RoundedCornerShape(14.dp))
                                             .border(
-                                                if (editState.preset == index) 2.dp else 1.dp,
+                                                if (editState.preset == index) 2.dp else 0.5.dp,
                                                 if (editState.preset == index) {
-                                                    Color(0xFF0A84FF)
+                                                    Color.White
                                                 } else {
-                                                    Color.White.copy(alpha = 0.25f)
+                                                    Color.White.copy(alpha = 0.18f)
                                                 },
-                                                RoundedCornerShape(10.dp)
+                                                RoundedCornerShape(14.dp)
                                             )
                                     ) {
                                         if (selectedClip != null) {
@@ -2154,8 +2486,18 @@ private fun VideoToolPanel(
                                     }
                                     Text(
                                         preset.name,
-                                        color = Color.White,
-                                        fontSize = 10.sp,
+                                        color = if (editState.preset == index) {
+                                            Color.White
+                                        } else {
+                                            VideoSecondary
+                                        },
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (editState.preset == index) {
+                                            FontWeight.SemiBold
+                                        } else {
+                                            FontWeight.Medium
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 4.dp)
@@ -2270,14 +2612,14 @@ private fun VideoToolPanel(
                             modifier = Modifier.padding(top = 12.dp)
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Frame", color = Color.Gray, fontSize = 13.sp)
+                            Text("Frame", color = VideoSecondary, fontSize = 13.sp)
                             ChoiceChip("Fit", !project.canvasFill) {
                                 onProject(project.copy(canvasFill = false), true)
                             }
                             ChoiceChip("Fill", project.canvasFill) {
                                 onProject(project.copy(canvasFill = true), true)
                             }
-                            Text("Background", color = Color.Gray, fontSize = 13.sp)
+                            Text("Background", color = VideoSecondary, fontSize = 13.sp)
                             ChoiceChip("Black", !project.blurBackground) {
                                 onProject(project.copy(blurBackground = false), true)
                             }
@@ -2300,14 +2642,19 @@ private fun VideoToolPanel(
                             ChoiceChip("Smotion", aiMode == 1) { onAiMode(1) }
                             Text(
                                 "Applies to selected clip",
-                                color = Color.Gray,
+                                color = VideoSecondary,
                                 fontSize = 12.sp
                             )
                             Spacer(Modifier.weight(1f))
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF0A84FF))
+                                    .heightIn(min = 36.dp)
+                                    .videoGlass(
+                                        RoundedCornerShape(50),
+                                        tintAlpha = 0.34f,
+                                        tintColor = VideoAccent,
+                                        pressEffect = true
+                                    )
                                     .clickable(
                                         interactionSource = remember {
                                             MutableInteractionSource()
@@ -2315,7 +2662,8 @@ private fun VideoToolPanel(
                                         indication = null,
                                         enabled = progress == null
                                     ) { onApplyAi() }
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     if (aiMode == 1) "Smooth" else "Stabilize",
@@ -2332,7 +2680,7 @@ private fun VideoToolPanel(
                                     modifier = Modifier.padding(top = 8.dp)
                                         .horizontalScroll(rememberScrollState())
                                 ) {
-                                    Text("Model", color = Color.Gray, fontSize = 13.sp)
+                                    Text("Model", color = VideoSecondary, fontSize = 13.sp)
                                     tierLabels.forEach { label ->
                                         ChoiceChip(label, stabilizerTierLabel == label) {
                                             onTier(label)
@@ -2341,7 +2689,7 @@ private fun VideoToolPanel(
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Strength", color = Color.Gray, fontSize = 12.sp)
+                                Text("Strength", color = VideoSecondary, fontSize = 12.sp)
                                 Box(Modifier.weight(1f)) {
                                     Ruler(
                                         value = stabilizeStrength,
@@ -2350,7 +2698,7 @@ private fun VideoToolPanel(
                                         heightDp = 38
                                     ) { onStrength(it.coerceIn(0f, 100f)) }
                                 }
-                                Text("Quality", color = Color.Gray, fontSize = 12.sp)
+                                Text("Quality", color = VideoSecondary, fontSize = 12.sp)
                                 Box(Modifier.weight(1f)) {
                                     Ruler(
                                         value = stabilizeQuality,
@@ -2378,12 +2726,25 @@ private fun VideoToolPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 10.dp)
                             ) {
-                                Text("Include Stabilize", color = Color.White, fontSize = 13.sp)
-                                Spacer(Modifier.weight(1f))
-                                ChoiceChip(
-                                    if (includeStabilize) "On" else "Off",
-                                    includeStabilize
-                                ) { onIncludeStabilize(!includeStabilize) }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Include Stabilize",
+                                        color = Color.White,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        "Steady the same clip while smoothing.",
+                                        color = VideoSecondary,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp
+                                    )
+                                }
+                                LiquidSwitch(
+                                    checked = includeStabilize,
+                                    onCheckedChange = onIncludeStabilize
+                                )
                             }
                         }
                     }
@@ -2394,7 +2755,7 @@ private fun VideoToolPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Resolution", color = Color.Gray, fontSize = 13.sp)
+                            Text("Resolution", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0 to "Original", 1080 to "1080p", 720 to "720p")
                                 .forEach { (value, label) ->
                                     ChoiceChip(label, exportSettings.resolution == value) {
@@ -2409,7 +2770,7 @@ private fun VideoToolPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(top = 10.dp)
                         ) {
-                            Text("Frame rate", color = Color.Gray, fontSize = 13.sp)
+                            Text("Frame rate", color = VideoSecondary, fontSize = 13.sp)
                             listOf(0 to "Original", 30 to "30", 60 to "60")
                                 .forEach { (value, label) ->
                                     ChoiceChip(label, exportSettings.frameRate == value) {
@@ -2421,8 +2782,13 @@ private fun VideoToolPanel(
                             Spacer(Modifier.weight(1f))
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF0A84FF))
+                                    .heightIn(min = 38.dp)
+                                    .videoGlass(
+                                        RoundedCornerShape(50),
+                                        tintAlpha = 0.88f,
+                                        tintColor = Color.White,
+                                        pressEffect = true
+                                    )
                                     .clickable(
                                         interactionSource = remember {
                                             MutableInteractionSource()
@@ -2430,11 +2796,12 @@ private fun VideoToolPanel(
                                         indication = null,
                                         enabled = progress == null
                                     ) { onExport() }
-                                    .padding(horizontal = 20.dp, vertical = 10.dp)
+                                    .padding(horizontal = 20.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     "Export",
-                                    color = Color.White,
+                                    color = Color.Black,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -2443,7 +2810,7 @@ private fun VideoToolPanel(
                         Text(
                             "Timeline compositing exports SDR. A single clip with only trim, " +
                                 "adjust, filters, or crop keeps the existing HDR path.",
-                            color = Color.Gray,
+                            color = VideoSecondary,
                             fontSize = 12.sp,
                             lineHeight = 15.sp,
                             modifier = Modifier.padding(top = 10.dp)
@@ -2453,6 +2820,7 @@ private fun VideoToolPanel(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -2461,22 +2829,39 @@ private fun PanelAction(
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
 ) {
+    val destructive = label == "Delete"
+    val color = if (destructive) Color(0xFFFF6961) else Color.White
     Column(
         modifier = Modifier
-            .width(68.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.08f))
+            .width(66.dp)
+            .heightIn(min = 58.dp)
+            .videoGlass(
+                RoundedCornerShape(17.dp),
+                tintAlpha = if (destructive) 0.20f else 0.11f,
+                tintColor = if (destructive) Color(0xFFFF453A) else null,
+                pressEffect = true
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        icon(Color.White)
+        icon(color)
         Spacer(Modifier.height(4.dp))
-        Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
+        Text(
+            label,
+            color = color,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -2488,8 +2873,26 @@ private fun ChoiceChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) Color(0xFF0A84FF) else Color.White.copy(alpha = 0.10f))
+            .heightIn(min = 34.dp)
+            .then(
+                if (selected) {
+                    Modifier.videoGlass(
+                        RoundedCornerShape(50),
+                        tintAlpha = 0.30f,
+                        tintColor = VideoAccent,
+                        pressEffect = true
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.07f))
+                        .border(
+                            MolaGlass.borderWidth,
+                            Color.White.copy(alpha = 0.12f),
+                            RoundedCornerShape(50)
+                        )
+                }
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2500,10 +2903,10 @@ private fun ChoiceChip(
     ) {
         Text(
             label,
-            color = Color.White,
-            fontSize = 12.sp,
-            lineHeight = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Color.White else Color(0xFFE5E5EA),
+            fontSize = 12.5.sp,
+            lineHeight = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1
         )
     }
