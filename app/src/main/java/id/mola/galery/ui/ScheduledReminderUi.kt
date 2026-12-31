@@ -430,22 +430,22 @@ fun ScheduledReminderEditor(
                         if (existing != null) {
                             Box(
                                 modifier = Modifier
-                                    .width(84.dp)
-                                    .heightIn(min = 44.dp)
+                                    .width(80.dp)
+                                    .heightIn(min = 40.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color(0xFFFF6B61).copy(alpha = 0.16f))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) { onDelete() }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = "Delete",
                                     color = Color(0xFFFF6B61),
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 17.sp,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1
@@ -1152,7 +1152,7 @@ private fun ScheduledEditorButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 if (primary) Color(0xFF409CFF)
@@ -1162,14 +1162,14 @@ private fun ScheduledEditorButton(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onClick() }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (primary) Color.White else AppTheme.text,
-            fontSize = 14.sp,
-            lineHeight = 17.sp,
+            fontSize = 13.5.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             maxLines = 1
