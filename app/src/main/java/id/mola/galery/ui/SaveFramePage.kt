@@ -60,6 +60,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import id.mola.galery.data.LivePhotoInfo
+import id.mola.galery.data.LivePhotoSupport
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LocalGlassBackdrop
 import id.mola.galery.ui.glass.glassSource
@@ -175,16 +177,56 @@ private fun saveFrameBitmap(context: Context, bitmap: Bitmap, index: Int): Boole
 fun SaveFramePage(
     item: MediaItem,
     startMs: Long,
+    livePhotoInfo: LivePhotoInfo? = null,
+    deletePrivateMotionOnDispose: Boolean = false,
     onCancel: () -> Unit,
     onSaved: (Int) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var durationMs by remember(item.uri) {
-        mutableLongStateOf(item.durationMs.coerceAtLeast(0L))
+    var durationMs by remember(item.uri, livePhotoInfo) {
+        mutableLongStateOf(
+            (livePhotoInfo?.durationMs?.takeIf { it > 0L } ?: item.durationMs)
+                .coerceAtLeast(0L)
+        )
     }
-    var positionMs by remember(item.uri) {
-        mutableLongStateOf(startMs.coerceAtLeast(0L))
+    var positionMs by remember(item.uri, livePhotoInfo) {
+        val initialMs = when {
+            startMs > 0L -> startMs
+            livePhotoInfo != null && livePhotoInfo.presentationTimestampUs >= 0L ->
+                livePhotoInfo.presentationTimestampUs / 1000L
+            livePhotoInfo != null && livePhotoInfo.durationMs > 0L ->
+                livePhotoInfo.durationMs / 2L
+            else -> 0L
+        }
+        mutableLongStateOf(
+            if (durationMs > 0L) {
+                initialMs.coerceIn(0L, durationMs)
+            } else {
+                initialMs.coerceAtLeast(0L)
+            }
+        )
+    }
+    var sourceUri by remember(item.uri, livePhotoInfo) {
+        mutableStateOf<Uri?>(if (livePhotoInfo == null) item.uri else null)
+    }
+    var sourceFailed by remember(item.uri, livePhotoInfo) { mutableStateOf(false) }
+    LaunchedEffect(item.uri, livePhotoInfo) {
+        val info = livePhotoInfo ?: return@LaunchedEffect
+        sourceFailed = false
+        val extracted = LivePhotoSupport.extractMotion(context, item, info)
+        if (extracted == null) {
+            sourceFailed = true
+        } else {
+            sourceUri = Uri.fromFile(extracted)
+        }
+    }
+    DisposableEffect(item.uri, deletePrivateMotionOnDispose) {
+        onDispose {
+            if (deletePrivateMotionOnDispose && item.vaultId != null) {
+                LivePhotoSupport.deleteExtractedAsync(context, item)
+            }
+        }
     }
     var playing by remember(item.uri) { mutableStateOf(false) }
     var videoRatio by remember(item.uri) {
@@ -200,6 +242,9 @@ fun SaveFramePage(
     var markThumbs by remember(item.uri) { mutableStateOf<Map<Long, Bitmap>>(emptyMap()) }
     var saving by remember(item.uri) { mutableStateOf(false) }
     var saveFailed by remember(item.uri) { mutableStateOf(false) }
+    var saveMessage by remember(item.uri) {
+        mutableStateOf("The frame could not be saved. Try another frame.")
+    }
 
     val player = remember(item.uri) {
         androidx.media3.exoplayer.ExoPlayer.Builder(context)
@@ -218,7 +263,12 @@ fun SaveFramePage(
                 addListener(object : androidx.media3.common.Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == androidx.media3.common.Player.STATE_READY) {
-                            if (duration > 0L) durationMs = duration
+                            if (duration > 0L) {
+                                durationMs = duration
+                                if (!playing) {
+                                    positionMs = currentPosition.coerceIn(0L, duration)
+                                }
+                            }
                         } else if (playbackState == androidx.media3.common.Player.STATE_ENDED) {
                             playing = false
                             if (duration > 0L) positionMs = duration
@@ -237,10 +287,13 @@ fun SaveFramePage(
                         }
                     }
                 })
-                setMediaItem(androidx.media3.common.MediaItem.fromUri(item.uri))
-                prepare()
-                if (startMs > 0L) seekTo(startMs)
             }
+    }
+    LaunchedEffect(player, sourceUri) {
+        val readySourceUri = sourceUri ?: return@LaunchedEffect
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(readySourceUri))
+        player.prepare()
+        if (positionMs > 0L) player.seekTo(positionMs)
     }
     DisposableEffect(player) {
         onDispose {
@@ -328,8 +381,9 @@ fun SaveFramePage(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                enabled = !saving
+                                enabled = !saving && sourceUri != null && !sourceFailed
                             ) {
+                                val readySourceUri = sourceUri ?: return@clickable
                                 saving = true
                                 saveFailed = false
                                 playing = false
@@ -341,12 +395,20 @@ fun SaveFramePage(
                                 scope.launch {
                                     val saved = withContext(Dispatchers.IO) {
                                         val reader = runCatching {
-                                            FrameReader(context, item.uri)
+                                            FrameReader(context, readySourceUri)
                                         }.getOrNull() ?: return@withContext 0
                                         try {
                                             var count = 0
                                             targets.forEachIndexed { index, ms ->
-                                                val bitmap = reader.frameAt(ms, 0)
+                                                val frameMs = if (reader.durationMs > 0L) {
+                                                    ms.coerceIn(
+                                                        0L,
+                                                        (reader.durationMs - 1L).coerceAtLeast(0L)
+                                                    )
+                                                } else {
+                                                    ms.coerceAtLeast(0L)
+                                                }
+                                                val bitmap = reader.frameAt(frameMs, 0)
                                                 if (bitmap != null) {
                                                     if (saveFrameBitmap(
                                                             context,
@@ -365,9 +427,15 @@ fun SaveFramePage(
                                         }
                                     }
                                     saving = false
-                                    if (saved > 0) {
+                                    if (saved == targets.size) {
                                         onSaved(saved)
                                     } else {
+                                        saveMessage = if (saved > 0) {
+                                            "$saved of ${targets.size} frames saved. " +
+                                                "The remaining frames could not be saved."
+                                        } else {
+                                            "The frame could not be saved. Try another frame."
+                                        }
                                         saveFailed = true
                                     }
                                 }
@@ -405,7 +473,7 @@ fun SaveFramePage(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            enabled = !saving
+                            enabled = !saving && sourceUri != null && !sourceFailed
                         ) {
                             if (!playing && durationMs > 0L && positionMs >= durationMs) {
                                 player.seekTo(0L)
@@ -453,7 +521,7 @@ fun SaveFramePage(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                enabled = !saving
+                                enabled = !saving && sourceUri != null && !sourceFailed
                             ) {
                                 if (!playing && durationMs > 0L && positionMs >= durationMs) {
                                     player.seekTo(0L)
@@ -491,17 +559,26 @@ fun SaveFramePage(
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                                enabled = !saving && !alreadyMarked
+                                enabled = !saving && !alreadyMarked && sourceUri != null && !sourceFailed
                             ) {
+                                val readySourceUri = sourceUri ?: return@clickable
                                 val mark = positionMs
                                 marks = (marks + mark).sorted()
                                 scope.launch {
                                     val thumb = withContext(Dispatchers.IO) {
                                         val reader = runCatching {
-                                            FrameReader(context, item.uri)
+                                            FrameReader(context, readySourceUri)
                                         }.getOrNull() ?: return@withContext null
                                         try {
-                                            reader.frameAt(mark, 240)
+                                            val frameMs = if (reader.durationMs > 0L) {
+                                                mark.coerceIn(
+                                                    0L,
+                                                    (reader.durationMs - 1L).coerceAtLeast(0L)
+                                                )
+                                            } else {
+                                                mark.coerceAtLeast(0L)
+                                            }
+                                            reader.frameAt(frameMs, 240)
                                         } finally {
                                             reader.close()
                                         }
@@ -527,7 +604,7 @@ fun SaveFramePage(
                     positionMs = positionMs,
                     durationMs = durationMs,
                     marks = marks,
-                    enabled = !saving,
+                    enabled = !saving && sourceUri != null && !sourceFailed,
                     onSeek = {
                         playing = false
                         positionMs = it
@@ -598,10 +675,14 @@ fun SaveFramePage(
                         }
                     }
                 }
-                if (saveFailed) {
+                if (sourceFailed || saveFailed) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "The frame could not be saved. Try another frame.",
+                        text = if (sourceFailed) {
+                            "The live motion could not be opened. The original photo is unchanged."
+                        } else {
+                            saveMessage
+                        },
                         color = Color(0xFFFF6B61),
                         fontSize = 14.sp
                     )

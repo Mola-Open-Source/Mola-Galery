@@ -321,6 +321,7 @@ fun MediaViewer(
     var livePlaying by remember(currentItem.uri) { mutableStateOf(false) }
     var liveHoldPlaying by remember(currentItem.uri) { mutableStateOf(false) }
     var liveReplayToken by remember(currentItem.uri) { mutableIntStateOf(0) }
+    var livePositionMs by remember(currentItem.uri) { mutableLongStateOf(0L) }
     var liveAutoplayDone by remember(currentItem.uri) { mutableStateOf(false) }
     LaunchedEffect(
         currentItem.uri,
@@ -330,6 +331,7 @@ fun MediaViewer(
     ) {
         livePlaying = false
         liveHoldPlaying = false
+        livePositionMs = 0L
         liveVideoUri = null
         val targetItem = currentItem
         if (targetItem.video) {
@@ -430,6 +432,7 @@ fun MediaViewer(
     var ratingPopupAnchor by remember { mutableStateOf<IntRect?>(null) }
     var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
     var saveFrameStartMs by remember { mutableLongStateOf(0L) }
+    var saveFrameLiveInfo by remember { mutableStateOf<LivePhotoInfo?>(null) }
     var adjustOpen by remember { mutableStateOf(false) }
     var editorOpen by remember { mutableStateOf(false) }
     var editorItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -1144,6 +1147,11 @@ fun MediaViewer(
                             null
                         },
                         liveReplayToken = liveReplayToken,
+                        onLivePositionChanged = { positionMs ->
+                            if (pagerState.currentPage == page) {
+                                livePositionMs = positionMs
+                            }
+                        },
                         onLiveEnded = {
                             if (pagerState.currentPage == page) {
                                 livePlaying = false
@@ -2452,13 +2460,26 @@ fun MediaViewer(
                             }
                         }
                     }
-                    if (currentItem.video) {
+                    if (currentItem.video || livePhotoInfo != null) {
                         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                         MenuRow("Save Frame as Photo", false, icon = {
                             LibraryIcon(Color.White, Modifier.size(19.dp))
                         }) {
                             ellipsisMenuOpen = false
-                            saveFrameStartMs = videoPositionMs.toLong()
+                            val targetInfo = if (currentItem.video) null else livePhotoInfo
+                            saveFrameStartMs = when {
+                                currentItem.video -> videoPositionMs.toLong()
+                                livePlaying -> livePositionMs
+                                targetInfo != null &&
+                                    targetInfo.presentationTimestampUs >= 0L ->
+                                    targetInfo.presentationTimestampUs / 1000L
+                                targetInfo != null && targetInfo.durationMs > 0L ->
+                                    targetInfo.durationMs / 2L
+                                else -> 0L
+                            }
+                            saveFrameLiveInfo = targetInfo
+                            livePlaying = false
+                            liveHoldPlaying = false
                             saveFrameItem = currentItem
                         }
                     }
@@ -2994,16 +3015,19 @@ fun MediaViewer(
         }
         val pinnedSaveFrameItem = saveFrameItem
         if (pinnedSaveFrameItem != null) {
-            key(pinnedSaveFrameItem.uri) {
+            key(pinnedSaveFrameItem.uri, saveFrameLiveInfo) {
                 SaveFramePage(
                     item = pinnedSaveFrameItem,
                     startMs = saveFrameStartMs,
+                    livePhotoInfo = saveFrameLiveInfo,
                     onCancel = {
                         saveFrameItem = null
+                        saveFrameLiveInfo = null
                         backdropGeneration++
                     },
                     onSaved = { count ->
                         saveFrameItem = null
+                        saveFrameLiveInfo = null
                         backdropGeneration++
                         personNameNotice = if (count == 1) {
                             "Frame saved as photo"
@@ -3060,6 +3084,7 @@ fun ZoomableImage(
     onPagerLockChange: (Boolean) -> Unit = {},
     liveVideoUri: Uri? = null,
     liveReplayToken: Int = 0,
+    onLivePositionChanged: (Long) -> Unit = {},
     onLiveEnded: () -> Unit = {},
     onLongPress: () -> Unit = {},
     onLongPressEnd: () -> Unit = {}
@@ -3452,6 +3477,7 @@ fun ZoomableImage(
                     LivePhotoPlayer(
                         uri = motionUri,
                         fillBounds = fillBounds,
+                        onPositionChanged = onLivePositionChanged,
                         onEnded = onLiveEnded,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -4105,6 +4131,7 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
 private fun LivePhotoPlayer(
     uri: Uri,
     fillBounds: Boolean,
+    onPositionChanged: (Long) -> Unit,
     onEnded: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -4132,6 +4159,14 @@ private fun LivePhotoPlayer(
         }
     }
     val endedState = androidx.compose.runtime.rememberUpdatedState(onEnded)
+    val positionState = androidx.compose.runtime.rememberUpdatedState(onPositionChanged)
+    LaunchedEffect(controller) {
+        val activeController = controller ?: return@LaunchedEffect
+        while (true) {
+            positionState.value(activeController.currentPosition.toLong().coerceAtLeast(0L))
+            delay(50L)
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->

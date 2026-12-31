@@ -125,6 +125,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -183,6 +184,7 @@ import id.mola.galery.data.ComputeBackend
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
+import id.mola.galery.data.LivePhotoInfo
 import id.mola.galery.data.LivePhotoSupport
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
@@ -473,6 +475,27 @@ fun MolaScreen() {
     var lockedAlbums by remember { mutableStateOf(loadLockedAlbums(context)) }
     var contextWallpaperOpen by remember { mutableStateOf(false) }
     var saveFrameItem by remember { mutableStateOf<MediaItem?>(null) }
+    var saveFrameStartMs by remember { mutableLongStateOf(0L) }
+    var saveFrameLiveInfo by remember { mutableStateOf<LivePhotoInfo?>(null) }
+    var contextLivePhotoInfo by remember { mutableStateOf<LivePhotoInfo?>(null) }
+    var contextLivePhotoUri by remember { mutableStateOf<Uri?>(null) }
+    LaunchedEffect(
+        contextItem?.uri,
+        contextItem?.modifiedSeconds,
+        contextItem?.sizeBytes,
+        contextItem?.video
+    ) {
+        val targetItem = contextItem
+        contextLivePhotoUri = targetItem?.uri
+        contextLivePhotoInfo = targetItem?.let { LivePhotoSupport.cached(it) }
+        if (targetItem != null && !targetItem.video && contextLivePhotoInfo == null) {
+            val info = LivePhotoSupport.detect(context, targetItem)
+            if (contextItem?.uri == targetItem.uri) {
+                contextLivePhotoUri = targetItem.uri
+                contextLivePhotoInfo = info
+            }
+        }
+    }
     var contextPeopleOpen by remember { mutableStateOf(false) }
     var contextMovePersonOpen by remember { mutableStateOf(false) }
     var contextRatingOpen by remember { mutableStateOf(false) }
@@ -3837,9 +3860,25 @@ fun MolaScreen() {
                                     }
                                 ) {}
                             }
-                            if (menuItem.video) {
+                            if (menuItem.video || (contextLivePhotoUri == menuItem.uri && contextLivePhotoInfo != null)) {
                                 ContextMenuDivider()
                                 ContextMenuRow("Save Frame as Photo", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
+                                    val targetInfo = if (menuItem.video ||
+                                        contextLivePhotoUri != menuItem.uri
+                                    ) {
+                                        null
+                                    } else {
+                                        contextLivePhotoInfo
+                                    }
+                                    saveFrameStartMs = when {
+                                        targetInfo != null &&
+                                            targetInfo.presentationTimestampUs >= 0L ->
+                                            targetInfo.presentationTimestampUs / 1000L
+                                        targetInfo != null && targetInfo.durationMs > 0L ->
+                                            targetInfo.durationMs / 2L
+                                        else -> 0L
+                                    }
+                                    saveFrameLiveInfo = targetInfo
                                     saveFrameItem = menuItem
                                     contextItem = null
                                 }
@@ -4624,12 +4663,20 @@ fun MolaScreen() {
             }
             val pinnedSaveFrameItem = saveFrameItem
             if (pinnedSaveFrameItem != null) {
-                key(pinnedSaveFrameItem.uri) {
+                key(pinnedSaveFrameItem.uri, saveFrameLiveInfo) {
                     SaveFramePage(
                         item = pinnedSaveFrameItem,
-                        startMs = 0L,
-                        onCancel = { saveFrameItem = null },
-                        onSaved = { saveFrameItem = null }
+                        startMs = saveFrameStartMs,
+                        livePhotoInfo = saveFrameLiveInfo,
+                        deletePrivateMotionOnDispose = pinnedSaveFrameItem.vaultId != null,
+                        onCancel = {
+                            saveFrameItem = null
+                            saveFrameLiveInfo = null
+                        },
+                        onSaved = {
+                            saveFrameItem = null
+                            saveFrameLiveInfo = null
+                        }
                     )
                 }
             }

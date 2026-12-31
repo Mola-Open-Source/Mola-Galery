@@ -55,7 +55,7 @@ Search understands more than file names. Try an album name, a place, a date such
 ## Viewing Photos and Videos
 
 - Tap a photo to open it full screen. Swipe left or right for the next photo, or use the thumbnail strip at the bottom to jump to another one.
-- Live Photos keep their still photo and embedded motion together in one file. When **Autoplay Motion** is on, the motion plays once without sound when the photo opens, then the still photo returns. Tap **LIVE** or press and hold the photo to play the motion again. Extract Text and Check QR Code stay available from the three-dot menu.
+- Live Photos keep their still photo and embedded motion together in one file. When **Autoplay Motion** is on, the motion plays once without sound when the photo opens, then the still photo returns. Tap **LIVE** or press and hold the photo to play the motion again. Extract Text and Check QR Code stay available from the three-dot menu, and **Save Frame as Photo** can save a frame from the motion.
 - Pinch to zoom in up to 15 times. The spot you pinch stays under your fingers, so small text is easier to read and the picture does not jump around when you zoom back out.
 - The date at the top also shows the place and time when that information is available.
 - With **Zoom to Fill Screen** off, a very tall portrait photo or video fills the width of the screen, from the time line under the date down to just above the bottom buttons.
@@ -68,7 +68,7 @@ Search understands more than file names. Try an album name, a place, a date such
 - HDR photos are shown with their full brightness and color when your phone and the photo support it. Normal photos keep their normal brightness.
 - Panorama photos wider than 100 degrees open in 360 view automatically. Drag or move your phone to look around, pinch to zoom, and tap **Flat** to return to the normal photo view. Tap **360** to go back.
 - Videos play full screen with play and pause, a seek bar, mute, and looping. HDR videos are shown as HDR when your phone supports them, and smooth high-frame-rate videos stay smooth.
-- **Save Frame as Photo** in the video menu (or when you press and hold a video) opens a page where you can play or pause the video and drag the timeline to find the exact moment you want. Tap **Mark Frame** to mark one or more moments; marked frames appear as thumbnails with their times, can be removed one by one, and show as dots on the timeline. Tap Save to save every marked frame as its own photo in the Mola Galery album, or just the current frame when nothing is marked. Saved frames use the video's full size where possible.
+- **Save Frame as Photo** in the video or Live Photo menu (or when you press and hold a video or Live Photo) opens a page where you can play or pause the video or live motion and drag the timeline to find the exact moment you want. Tap **Mark Frame** to mark one or more moments; marked frames appear as thumbnails with their times, can be removed one by one, and show as dots on the timeline. Tap Save to save every marked frame as its own photo in the Mola Galery album, or just the current frame when nothing is marked. Saved frames use the video or live motion's full size where possible, and the original Live Photo stays unchanged.
 
 ## Editing
 
