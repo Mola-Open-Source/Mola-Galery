@@ -7586,6 +7586,8 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
+                ReminderConfigurationSettings()
+                Spacer(modifier = Modifier.height(14.dp))
                 Text(text = "Optional Model", color = GrayColor, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(AppTheme.card)

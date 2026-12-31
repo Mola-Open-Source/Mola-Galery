@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -51,7 +52,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.mola.galery.data.ScheduledReminder
 import id.mola.galery.data.ScheduledReminderAction
+import id.mola.galery.data.ScheduledReminderDefaults
 import id.mola.galery.data.ScheduledReminderDraft
+import id.mola.galery.data.ScheduledReminders
 import id.mola.galery.data.displayMolaName
 import id.mola.galery.model.MediaItem
 import id.mola.galery.ui.glass.LiquidSwitch
@@ -107,54 +110,8 @@ fun ScheduledReminderEditor(
     var minute by remember(item.uriString, existing?.id) {
         mutableIntStateOf(initialCalendar.get(Calendar.MINUTE))
     }
-    val standardOffsets = listOf(
-        7L * 24L * 60L to "7 days before",
-        3L * 24L * 60L to "3 days before",
-        24L * 60L to "1 day before",
-        0L to "On the day"
-    )
-    var selectedOffsets by remember(item.uriString, existing?.id) {
-        mutableStateOf(
-            existing?.offsetsMinutes
-                ?.filter { offset -> standardOffsets.any { it.first == offset } }
-                ?.toSet()
-                ?: setOf(24L * 60L, 0L)
-        )
-    }
-    val existingCustom = remember(existing?.id) {
-        existing?.offsetsMinutes?.firstOrNull { offset ->
-            standardOffsets.none { it.first == offset }
-        }
-    }
-    var customEnabled by remember(item.uriString, existing?.id) {
-        mutableStateOf(existingCustom != null)
-    }
-    var customAmount by remember(item.uriString, existing?.id) {
-        mutableIntStateOf(
-            when {
-                existingCustom == null -> 2
-                existingCustom % (24L * 60L) == 0L ->
-                    (existingCustom / (24L * 60L)).toInt()
-                existingCustom % 60L == 0L -> (existingCustom / 60L).toInt()
-                else -> existingCustom.toInt()
-            }.coerceIn(1, 999)
-        )
-    }
-    var customUnit by remember(item.uriString, existing?.id) {
-        mutableIntStateOf(
-            when {
-                existingCustom == null -> 2
-                existingCustom % (24L * 60L) == 0L -> 2
-                existingCustom % 60L == 0L -> 1
-                else -> 0
-            }
-        )
-    }
     var repeatYearly by remember(item.uriString, existing?.id) {
         mutableStateOf(existing?.repeatYearly ?: false)
-    }
-    var action by remember(item.uriString, existing?.id) {
-        mutableStateOf(existing?.action ?: ScheduledReminderAction.NOTIFICATION)
     }
     var error by remember(item.uriString, existing?.id) {
         mutableStateOf<String?>(null)
@@ -190,6 +147,7 @@ fun ScheduledReminderEditor(
         day = calendar.get(Calendar.DAY_OF_MONTH)
     }
 
+    val context = LocalContext.current
     BackHandler { onDismiss() }
     Box(
         modifier = Modifier
@@ -408,186 +366,6 @@ fun ScheduledReminderEditor(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-                    ScheduledEditorLabel("Remind me")
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ScheduledChoiceChip(
-                                label = "7 days",
-                                selected = 7L * 24L * 60L in selectedOffsets,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val offset = 7L * 24L * 60L
-                                selectedOffsets = if (offset in selectedOffsets) {
-                                    selectedOffsets - offset
-                                } else {
-                                    selectedOffsets + offset
-                                }
-                            }
-                            ScheduledChoiceChip(
-                                label = "3 days",
-                                selected = 3L * 24L * 60L in selectedOffsets,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val offset = 3L * 24L * 60L
-                                selectedOffsets = if (offset in selectedOffsets) {
-                                    selectedOffsets - offset
-                                } else {
-                                    selectedOffsets + offset
-                                }
-                            }
-                            ScheduledChoiceChip(
-                                label = "1 day",
-                                selected = 24L * 60L in selectedOffsets,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val offset = 24L * 60L
-                                selectedOffsets = if (offset in selectedOffsets) {
-                                    selectedOffsets - offset
-                                } else {
-                                    selectedOffsets + offset
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ScheduledChoiceChip(
-                                label = "On the day",
-                                selected = 0L in selectedOffsets,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                selectedOffsets = if (0L in selectedOffsets) {
-                                    selectedOffsets - 0L
-                                } else {
-                                    selectedOffsets + 0L
-                                }
-                            }
-                            ScheduledChoiceChip(
-                                label = "Custom",
-                                selected = customEnabled,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                customEnabled = !customEnabled
-                            }
-                        }
-                        if (customEnabled) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                ScheduledStepper(
-                                    label = "Amount",
-                                    value = customAmount.toString(),
-                                    modifier = Modifier.weight(1.02f),
-                                    onMinus = {
-                                        customAmount = (customAmount - 1).coerceAtLeast(1)
-                                    },
-                                    onPlus = {
-                                        customAmount = (customAmount + 1).coerceAtMost(999)
-                                    }
-                                )
-                                Column(modifier = Modifier.weight(1.98f)) {
-                                    Text(
-                                        text = "Unit",
-                                        color = AppTheme.secondary,
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
-                                    )
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(AppTheme.card2.copy(alpha = 0.72f))
-                                            .border(
-                                                MolaGlass.borderWidth,
-                                                AppTheme.overlay.copy(alpha = 0.16f),
-                                                RoundedCornerShape(14.dp)
-                                            )
-                                            .padding(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        listOf("Minutes", "Hours", "Days")
-                                            .forEachIndexed { index, label ->
-                                                ScheduledSegment(
-                                                    label = label,
-                                                    selected = customUnit == index,
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    customUnit = index
-                                                }
-                                            }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (selectedOffsets.any {
-                            selectedCalendar().timeInMillis - it * 60_000L <=
-                                System.currentTimeMillis()
-                        }
-                    ) {
-                        Text(
-                            text = "Past reminder times will be skipped.",
-                            color = AppTheme.secondary,
-                            fontSize = 11.5.sp,
-                            lineHeight = 15.sp,
-                            modifier = Modifier.padding(top = 7.dp)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-                    ScheduledEditorLabel("Reminder action")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(AppTheme.card2.copy(alpha = 0.72f))
-                            .border(
-                                MolaGlass.borderWidth,
-                                AppTheme.overlay.copy(alpha = 0.16f),
-                                RoundedCornerShape(50)
-                            )
-                            .padding(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ScheduledSegment(
-                            label = "Notification only",
-                            selected = action == ScheduledReminderAction.NOTIFICATION,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            action = ScheduledReminderAction.NOTIFICATION
-                        }
-                        ScheduledSegment(
-                            label = "Notification + ring",
-                            selected = action == ScheduledReminderAction.RING,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            action = ScheduledReminderAction.RING
-                        }
-                    }
-                    Text(
-                        text = if (action == ScheduledReminderAction.RING) {
-                            "Rings up to 2 minutes. Do Not Disturb still applies."
-                        } else {
-                            "Normal notification with message and thumbnail."
-                        },
-                        color = AppTheme.secondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.padding(top = 7.dp)
-                    )
-
                     Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier
@@ -678,27 +456,30 @@ fun ScheduledReminderEditor(
                             ) {
                                 val eventMillis = selectedCalendar().timeInMillis
                                 val now = System.currentTimeMillis()
-                                val customOffset = if (customEnabled) {
-                                    customAmount.toLong() * when (customUnit) {
-                                        0 -> 1L
-                                        1 -> 60L
-                                        else -> 24L * 60L
-                                    }
+                                val defaults = if (existing == null) {
+                                    ScheduledReminders.loadDefaults(context)
                                 } else {
                                     null
                                 }
-                                val offsets = (selectedOffsets + listOfNotNull(customOffset))
-                                    .distinct()
-                                    .sortedDescending()
+                                val offsets = existing?.offsetsMinutes
+                                    ?: defaults?.offsetsMinutes()
+                                    ?: emptyList()
+                                val action = existing?.action
+                                    ?: defaults?.action
+                                    ?: ScheduledReminderAction.NOTIFICATION
                                 error = when {
                                     eventMillis <= now + 30_000L ->
                                         "Choose a date and time in the future."
                                     offsets.isEmpty() ->
-                                        "Choose at least one reminder time."
+                                        "Choose at least one reminder in Reminder Configuration."
                                     offsets.any { it > 365L * 24L * 60L } ->
-                                        "Custom reminder can be at most 365 days before."
+                                        "Reminder Configuration can be at most 365 days before."
                                     offsets.none { eventMillis - it * 60_000L > now } ->
-                                        "Every chosen reminder is already in the past. Choose On the day or a shorter custom reminder."
+                                        if (existing == null) {
+                                            "Every reminder in Reminder Configuration is already in the past for this date. Choose a later date or change Reminder Configuration in Hidden Settings."
+                                        } else {
+                                            "Every saved reminder is already in the past for this date. Choose a later date."
+                                        }
                                     else -> null
                                 }
                                 if (error == null) {
@@ -719,6 +500,206 @@ fun ScheduledReminderEditor(
             }
         }
     }
+}
+
+
+@Composable
+fun ReminderConfigurationSettings() {
+    val context = LocalContext.current
+    var defaults by remember { mutableStateOf(ScheduledReminders.loadDefaults(context)) }
+
+    fun update(updated: ScheduledReminderDefaults) {
+        val selectedCount = updated.standardOffsetsMinutes.size +
+            if (updated.customEnabled) 1 else 0
+        if (selectedCount == 0) return
+        val maxAmount = if (updated.customUnit == 2) 365 else 999
+        val safe = updated.copy(
+            customAmount = updated.customAmount.coerceIn(1, maxAmount),
+            customUnit = updated.customUnit.coerceIn(0, 2)
+        )
+        defaults = safe
+        ScheduledReminders.saveDefaults(context, safe)
+    }
+
+    fun toggleOffset(offset: Long) {
+        val offsets = if (offset in defaults.standardOffsetsMinutes) {
+            defaults.standardOffsetsMinutes - offset
+        } else {
+            defaults.standardOffsetsMinutes + offset
+        }
+        update(defaults.copy(standardOffsetsMinutes = offsets))
+    }
+
+    Text(
+        text = "Reminder Configuration",
+        color = AppTheme.secondary,
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AppTheme.card)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
+    ) {
+        ScheduledEditorLabel("Remind me")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ScheduledChoiceChip(
+                    label = "7 days",
+                    selected = 7L * 24L * 60L in defaults.standardOffsetsMinutes,
+                    modifier = Modifier.weight(1f)
+                ) { toggleOffset(7L * 24L * 60L) }
+                ScheduledChoiceChip(
+                    label = "3 days",
+                    selected = 3L * 24L * 60L in defaults.standardOffsetsMinutes,
+                    modifier = Modifier.weight(1f)
+                ) { toggleOffset(3L * 24L * 60L) }
+                ScheduledChoiceChip(
+                    label = "1 day",
+                    selected = 24L * 60L in defaults.standardOffsetsMinutes,
+                    modifier = Modifier.weight(1f)
+                ) { toggleOffset(24L * 60L) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ScheduledChoiceChip(
+                    label = "On the day",
+                    selected = 0L in defaults.standardOffsetsMinutes,
+                    modifier = Modifier.weight(1f)
+                ) { toggleOffset(0L) }
+                ScheduledChoiceChip(
+                    label = "Custom",
+                    selected = defaults.customEnabled,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    update(defaults.copy(customEnabled = !defaults.customEnabled))
+                }
+            }
+            if (defaults.customEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    ScheduledStepper(
+                        label = "Amount",
+                        value = defaults.customAmount.toString(),
+                        modifier = Modifier.weight(1.02f),
+                        onMinus = {
+                            update(
+                                defaults.copy(
+                                    customAmount = (defaults.customAmount - 1)
+                                        .coerceAtLeast(1)
+                                )
+                            )
+                        },
+                        onPlus = {
+                            val maxAmount = if (defaults.customUnit == 2) 365 else 999
+                            update(
+                                defaults.copy(
+                                    customAmount = (defaults.customAmount + 1)
+                                        .coerceAtMost(maxAmount)
+                                )
+                            )
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1.98f)) {
+                        Text(
+                            text = "Unit",
+                            color = AppTheme.secondary,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AppTheme.card2.copy(alpha = 0.72f))
+                                .border(
+                                    MolaGlass.borderWidth,
+                                    AppTheme.overlay.copy(alpha = 0.16f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .padding(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("Minutes", "Hours", "Days")
+                                .forEachIndexed { index, label ->
+                                    ScheduledSegment(
+                                        label = label,
+                                        selected = defaults.customUnit == index,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        update(defaults.copy(customUnit = index))
+                                    }
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        ScheduledEditorLabel("Reminder action")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(50))
+                .background(AppTheme.card2.copy(alpha = 0.72f))
+                .border(
+                    MolaGlass.borderWidth,
+                    AppTheme.overlay.copy(alpha = 0.16f),
+                    RoundedCornerShape(50)
+                )
+                .padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ScheduledSegment(
+                label = "Notification only",
+                selected = defaults.action == ScheduledReminderAction.NOTIFICATION,
+                modifier = Modifier.weight(1f)
+            ) {
+                update(defaults.copy(action = ScheduledReminderAction.NOTIFICATION))
+            }
+            ScheduledSegment(
+                label = "Notification + ring",
+                selected = defaults.action == ScheduledReminderAction.RING,
+                modifier = Modifier.weight(1f)
+            ) {
+                update(defaults.copy(action = ScheduledReminderAction.RING))
+            }
+        }
+        Text(
+            text = if (defaults.action == ScheduledReminderAction.RING) {
+                "Rings up to 2 minutes. Do Not Disturb still applies."
+            } else {
+                "Normal notification with message and thumbnail."
+            },
+            color = AppTheme.secondary,
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+            modifier = Modifier.padding(top = 7.dp)
+        )
+    }
+    Text(
+        text = "These defaults are used for new schedules. Existing schedules keep their saved reminders and action.",
+        color = AppTheme.secondary,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+    )
 }
 
 @Composable
