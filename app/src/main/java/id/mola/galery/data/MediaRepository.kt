@@ -651,7 +651,9 @@ fun deleteMediaDirectly(context: Context, items: List<MediaItem>): List<Uri> {
             continue
         }
         if (item.vaultId != null) {
-            MolaVault.deleteEntry(context, item.vaultId)
+            if (!MolaVault.deleteEntry(context, item.vaultId)) {
+                remaining += item.uri
+            }
             continue
         }
         val owned = Build.VERSION.SDK_INT < 30 || item.ownerPackage == context.packageName || canManageMedia(context)
@@ -759,7 +761,13 @@ fun moveToMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
             remaining += item.uri
             continue
         }
-        if (item.vaultId != null || isMolaTrashName(item.name)) continue
+        if (item.vaultId != null) {
+            if (!MolaVault.moveEntryToTrash(context, item.vaultId)) {
+                remaining += item.uri
+            }
+            continue
+        }
+        if (isMolaTrashName(item.name)) continue
         if (MolaCode.encryptionEnabled(context)) {
             val result = MolaVault.encryptItem(context, item, "trash")
             if (result == null) {
@@ -782,7 +790,9 @@ fun restoreFromMolaTrash(context: Context, items: List<MediaItem>): List<Uri> {
     val systemTrashed = unlockedItems.filter { it.vaultId == null && !isMolaTrashName(it.name) }
     val remaining = lockedItems.map { it.uri }.toMutableList()
     for (item in vaultItems) {
-        MolaVault.restoreEntry(context, item.vaultId!!)
+        if (!MolaVault.restoreTrashEntry(context, item.vaultId!!)) {
+            remaining += item.uri
+        }
     }
     val restored = mutableListOf<Uri>()
     for (item in renamed) {

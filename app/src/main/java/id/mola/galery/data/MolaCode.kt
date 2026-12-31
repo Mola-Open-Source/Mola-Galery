@@ -455,7 +455,8 @@ data class VaultEntry(
     val sizeBytes: Long,
     val sha256: String,
     val pending: Boolean,
-    val restoredUri: String = ""
+    val restoredUri: String = "",
+    val restoreKind: String = ""
 )
 
 object MolaVault {
@@ -573,6 +574,7 @@ object MolaVault {
                 put("sha256", entry.sha256)
                 put("pending", entry.pending)
                 put("restoredUri", entry.restoredUri)
+                put("restoreKind", entry.restoreKind)
             })
         }
         val plain = array.toString().toByteArray(Charsets.UTF_8)
@@ -586,10 +588,14 @@ object MolaVault {
             output.write(magic)
             output.write(iv)
             output.write(encrypted)
+            output.flush()
+            output.fd.sync()
         }
         val target = indexFile(context)
-        if (target.exists()) target.delete()
-        check(temp.renameTo(target))
+        if (!temp.renameTo(target)) {
+            if (target.exists()) target.delete()
+            check(temp.renameTo(target))
+        }
     }
 
     fun loadEntries(context: Context): List<VaultEntry> =
@@ -629,7 +635,8 @@ object MolaVault {
                     sizeBytes = item.optLong("sizeBytes"),
                     sha256 = item.optString("sha256"),
                     pending = item.optBoolean("pending"),
-                    restoredUri = item.optString("restoredUri")
+                    restoredUri = item.optString("restoredUri"),
+                    restoreKind = item.optString("restoreKind")
                 )
             }
             entries
@@ -846,12 +853,29 @@ object MolaVault {
                 verifiedSha.toByteArray(Charsets.UTF_8)
             ))
             check(plainLength > 0L)
+            val restoreKind = if (
+                kind == "trash" && isMolaHideName(restoredMolaName(item.name))
+            ) {
+                "hidden"
+            } else {
+                ""
+            }
             val existing = loadEntries(context).firstOrNull {
                 it.kind == kind && it.sizeBytes == plainLength &&
                     it.sha256 == sha256 && entryFile(context, it.id).isFile
             }
             if (existing != null) {
                 temp.delete()
+                if (existing.restoreKind != restoreKind) {
+                    updateEntries(context) { entries -> entries.map {
+                            if (it.id == existing.id) {
+                                it.copy(restoreKind = restoreKind)
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                }
                 val owned = Build.VERSION.SDK_INT < 30 ||
                     item.ownerPackage == context.packageName || canManageMedia(context)
                 val deleted = owned && runCatching {
@@ -889,7 +913,8 @@ object MolaVault {
                 durationMs = item.durationMs,
                 sizeBytes = plainLength,
                 sha256 = sha256,
-                pending = true
+                pending = true,
+                restoreKind = restoreKind
             )
             updateEntries(context) { entries -> entries + entry }
             pendingFile(context, id).writeText(item.uri.toString())
@@ -1128,10 +1153,11 @@ object MolaVault {
                     continue
                 }
             }
-            val normalName = if (entry.kind == "hidden") {
-                molaHideName(entry.name)
-            } else {
-                molaTrashName(entry.name)
+            val normalName = when {
+                entry.kind == "hidden" -> molaHideName(entry.name)
+                entry.restoreKind == "hidden" ->
+                    molaTrashName(molaHideName(entry.name))
+                else -> molaTrashName(entry.name)
             }
             if (!restoreEntryAs(context, entry.id, normalName, true)) {
                 allRestored = false
@@ -1159,6 +1185,66 @@ object MolaVault {
         }
         lastDecryptFailureStage = null
         return true
+    }
+
+    fun moveEntryToTrash(context: Context, id: String): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        return synchronized(indexLock) {
+            runCatching {
+                val entries = loadEntriesStrict(context) ?: return false
+                val entry = entries.firstOrNull { it.id == id }
+                    ?: return false
+                if (entry.kind == "trash") return true
+                if (entry.kind != "hidden" || entry.restoredUri.isNotBlank() ||
+                    !entryFile(context, id).isFile
+                ) {
+                    return false
+                }
+                encryptIndex(context, entries.map {
+                    if (it.id == id) {
+                        it.copy(kind = "trash", restoreKind = "hidden")
+                    } else {
+                        it
+                    }
+                })
+                loadEntriesStrict(context)?.any {
+                    it.id == id && it.kind == "trash" && it.restoreKind == "hidden"
+                } == true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun restoreTrashEntry(context: Context, id: String): Boolean {
+        if (!MolaCodeSession.unlocked) return false
+        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
+            ?: return false
+        if (entry.kind != "trash" || entry.restoreKind != "hidden") {
+            return restoreEntry(context, id)
+        }
+        return synchronized(indexLock) {
+            runCatching {
+                val entries = loadEntriesStrict(context) ?: return false
+                val current = entries.firstOrNull { it.id == id }
+                    ?: return false
+                if (current.kind == "hidden") return true
+                if (current.kind != "trash" || current.restoreKind != "hidden" ||
+                    current.restoredUri.isNotBlank() ||
+                    !entryFile(context, id).isFile
+                ) {
+                    return false
+                }
+                encryptIndex(context, entries.map {
+                    if (it.id == id) {
+                        it.copy(kind = "hidden", restoreKind = "")
+                    } else {
+                        it
+                    }
+                })
+                loadEntriesStrict(context)?.any {
+                    it.id == id && it.kind == "hidden" && it.restoreKind.isBlank()
+                } == true
+            }.getOrDefault(false)
+        }
     }
 
     fun restoreEntry(context: Context, id: String): Boolean {
