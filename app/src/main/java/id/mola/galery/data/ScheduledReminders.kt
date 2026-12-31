@@ -37,17 +37,9 @@ enum class ScheduledReminderAction {
 }
 
 data class ScheduledReminderDefaults(
-    val customAmount: Int,
-    val customUnit: Int,
     val action: ScheduledReminderAction
 ) {
-    fun offsetsMinutes(): List<Long> = listOf(
-        customAmount.toLong() * when (customUnit) {
-            0 -> 1L
-            1 -> 60L
-            else -> 24L * 60L
-        }
-    )
+    fun offsetsMinutes(): List<Long> = ScheduledReminders.fixedOffsetsMinutes()
 }
 
 data class ScheduledReminderDraft(
@@ -134,14 +126,16 @@ object ScheduledReminders {
     private const val RING_TIMEOUT_MS = 120_000L
     private const val SNOOZE_MS = 60L * 60L * 1000L
 
+    fun fixedOffsetsMinutes(): List<Long> = listOf(
+        7L * 24L * 60L,
+        3L * 24L * 60L,
+        24L * 60L
+    )
+
     fun loadDefaults(context: Context): ScheduledReminderDefaults {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val customUnit = prefs.getInt(KEY_DEFAULT_CUSTOM_UNIT, 2).coerceIn(0, 2)
-        val maxAmount = if (customUnit == 2) 365 else 999
+        removeObsoleteDefaultKeys(prefs)
         return ScheduledReminderDefaults(
-            customAmount = prefs.getInt(KEY_DEFAULT_CUSTOM_AMOUNT, 2)
-                .coerceIn(1, maxAmount),
-            customUnit = customUnit,
             action = runCatching {
                 ScheduledReminderAction.valueOf(
                     prefs.getString(KEY_DEFAULT_ACTION, null).orEmpty()
@@ -151,36 +145,71 @@ object ScheduledReminders {
     }
 
     fun saveDefaults(context: Context, defaults: ScheduledReminderDefaults) {
-        val customUnit = defaults.customUnit.coerceIn(0, 2)
-        val maxAmount = if (customUnit == 2) 365 else 999
-        val safeDefaults = defaults.copy(
-            customAmount = defaults.customAmount.coerceIn(1, maxAmount),
-            customUnit = customUnit
-        )
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .remove(KEY_DEFAULT_OFFSETS)
             .remove(KEY_DEFAULT_CUSTOM_ENABLED)
-            .putInt(KEY_DEFAULT_CUSTOM_AMOUNT, safeDefaults.customAmount)
-            .putInt(KEY_DEFAULT_CUSTOM_UNIT, safeDefaults.customUnit)
-            .putString(KEY_DEFAULT_ACTION, safeDefaults.action.name)
+            .remove(KEY_DEFAULT_CUSTOM_AMOUNT)
+            .remove(KEY_DEFAULT_CUSTOM_UNIT)
+            .putString(KEY_DEFAULT_ACTION, defaults.action.name)
             .apply()
+    }
+
+    private fun removeObsoleteDefaultKeys(
+        prefs: android.content.SharedPreferences
+    ) {
+        if (
+            prefs.contains(KEY_DEFAULT_OFFSETS) ||
+            prefs.contains(KEY_DEFAULT_CUSTOM_ENABLED) ||
+            prefs.contains(KEY_DEFAULT_CUSTOM_AMOUNT) ||
+            prefs.contains(KEY_DEFAULT_CUSTOM_UNIT)
+        ) {
+            prefs.edit()
+                .remove(KEY_DEFAULT_OFFSETS)
+                .remove(KEY_DEFAULT_CUSTOM_ENABLED)
+                .remove(KEY_DEFAULT_CUSTOM_AMOUNT)
+                .remove(KEY_DEFAULT_CUSTOM_UNIT)
+                .apply()
+        }
+    }
+
+    private fun withFixedOffsets(
+        schedule: ScheduledReminder,
+        now: Long,
+        markPastOffsets: Boolean
+    ): ScheduledReminder {
+        val fixed = fixedOffsetsMinutes()
+        val migrated = schedule.copy(offsetsMinutes = fixed)
+        if (!markPastOffsets) return migrated
+        val pastKeys = fixed
+            .filter { migrated.triggerMillis(it) <= now }
+            .map { migrated.firedKey(it) }
+        return migrated.copy(firedKeys = migrated.firedKeys + pastKeys)
     }
 
     @Synchronized
     fun load(context: Context): List<ScheduledReminder> {
         val now = System.currentTimeMillis()
         val raw = loadRaw(context)
-        val normalized = raw.mapNotNull { schedule ->
+        val normalized = raw.mapNotNull { stored ->
+            val schedule = withFixedOffsets(
+                stored,
+                now,
+                markPastOffsets = stored.offsetsMinutes != fixedOffsetsMinutes()
+            )
             when {
                 schedule.repeatYearly && schedule.eventMillis < now - 36L * 60L * 60L * 1000L -> {
                     var event = schedule.eventMillis
                     while (event < now - 36L * 60L * 60L * 1000L) {
                         event = addOneYear(event)
                     }
-                    schedule.copy(
-                        eventMillis = event,
-                        snoozeUntilMillis = 0L,
-                        firedKeys = emptySet()
+                    withFixedOffsets(
+                        schedule.copy(
+                            eventMillis = event,
+                            snoozeUntilMillis = 0L,
+                            firedKeys = emptySet()
+                        ),
+                        now,
+                        markPastOffsets = true
                     )
                 }
                 !schedule.repeatYearly &&
@@ -190,8 +219,7 @@ object ScheduledReminders {
             }
         }
         if (normalized != raw) {
-            raw.filter { old -> normalized.none { it.id == old.id } }
-                .forEach { cancel(context, it) }
+            raw.forEach { cancel(context, it) }
             saveAll(context, normalized)
             normalized.forEach { schedule(context, it) }
         }
@@ -207,14 +235,12 @@ object ScheduledReminders {
         val schedules = loadRaw(context).toMutableList()
         val existing = schedules.firstOrNull { it.uriString == item.uriString }
         if (existing != null) cancel(context, existing)
-        val offsets = draft.offsetsMinutes
-            .map { it.coerceIn(0L, 365L * 24L * 60L) }
-            .distinct()
-            .sortedDescending()
+        val offsets = fixedOffsetsMinutes()
         val keepFired = existing != null &&
             existing.eventMillis == draft.eventMillis &&
             existing.offsetsMinutes == offsets
-        val saved = ScheduledReminder(
+        val now = System.currentTimeMillis()
+        val savedDraft = ScheduledReminder(
             id = existing?.id ?: UUID.randomUUID().toString(),
             uriString = item.uriString,
             message = draft.message.trim().ifBlank { displayMolaName(item.name) },
@@ -233,6 +259,11 @@ object ScheduledReminders {
             sizeBytes = item.sizeBytes,
             snoozeUntilMillis = if (keepFired) existing?.snoozeUntilMillis ?: 0L else 0L,
             firedKeys = if (keepFired) existing?.firedKeys ?: emptySet() else emptySet()
+        )
+        val saved = withFixedOffsets(
+            savedDraft,
+            now,
+            markPastOffsets = !keepFired
         )
         schedules.removeAll { it.id == saved.id || it.uriString == saved.uriString }
         schedules += saved
@@ -260,10 +291,14 @@ object ScheduledReminders {
             var event = addOneYear(current.eventMillis)
             val now = System.currentTimeMillis()
             while (event <= now) event = addOneYear(event)
-            val next = current.copy(
-                eventMillis = event,
-                snoozeUntilMillis = 0L,
-                firedKeys = emptySet()
+            val next = withFixedOffsets(
+                current.copy(
+                    eventMillis = event,
+                    snoozeUntilMillis = 0L,
+                    firedKeys = emptySet()
+                ),
+                now,
+                markPastOffsets = true
             )
             schedules += next
             saveAll(context, schedules)

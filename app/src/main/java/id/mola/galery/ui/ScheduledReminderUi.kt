@@ -360,8 +360,8 @@ fun ScheduledReminderEditor(
                                 label = "Minute",
                                 value = minute.toString().padStart(2, '0'),
                                 modifier = Modifier.weight(1f),
-                                onMinus = { minute = (minute + 55) % 60 },
-                                onPlus = { minute = (minute + 5) % 60 }
+                                onMinus = { minute = (minute + 59) % 60 },
+                                onPlus = { minute = (minute + 1) % 60 }
                             )
                         }
                     }
@@ -461,24 +461,14 @@ fun ScheduledReminderEditor(
                                 } else {
                                     null
                                 }
-                                val offsets = existing?.offsetsMinutes
-                                    ?: defaults?.offsetsMinutes()
-                                    ?: emptyList()
+                                val offsets = ScheduledReminders.fixedOffsetsMinutes()
                                 val action = existing?.action
                                     ?: defaults?.action
                                     ?: ScheduledReminderAction.NOTIFICATION
-                                error = when {
-                                    eventMillis <= now + 30_000L ->
-                                        "Choose a date and time in the future."
-                                    offsets.any { it > 365L * 24L * 60L } ->
-                                        "Reminder Configuration can be at most 365 days before."
-                                    offsets.none { eventMillis - it * 60_000L > now } ->
-                                        if (existing == null) {
-                                            "The reminder in Reminder Configuration is already in the past for this date. Choose a later date or change Reminder Configuration in Hidden Settings."
-                                        } else {
-                                            "Every saved reminder is already in the past for this date. Choose a later date."
-                                        }
-                                    else -> null
+                                error = if (eventMillis <= now + 30_000L) {
+                                    "Choose a date and time in the future."
+                                } else {
+                                    null
                                 }
                                 if (error == null) {
                                     onSave(
@@ -507,13 +497,8 @@ fun ReminderConfigurationSettings() {
     var defaults by remember { mutableStateOf(ScheduledReminders.loadDefaults(context)) }
 
     fun update(updated: ScheduledReminderDefaults) {
-        val maxAmount = if (updated.customUnit == 2) 365 else 999
-        val safe = updated.copy(
-            customAmount = updated.customAmount.coerceIn(1, maxAmount),
-            customUnit = updated.customUnit.coerceIn(0, 2)
-        )
-        defaults = safe
-        ScheduledReminders.saveDefaults(context, safe)
+        defaults = updated
+        ScheduledReminders.saveDefaults(context, updated)
     }
 
     Text(
@@ -523,80 +508,6 @@ fun ReminderConfigurationSettings() {
         lineHeight = 16.sp,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp)
     )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(AppTheme.card)
-            .padding(12.dp)
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val amountMinus = {
-                update(
-                    defaults.copy(
-                        customAmount = (defaults.customAmount - 1)
-                            .coerceAtLeast(1)
-                    )
-                )
-            }
-            val amountPlus = {
-                val maxAmount = if (defaults.customUnit == 2) 365 else 999
-                update(
-                    defaults.copy(
-                        customAmount = (defaults.customAmount + 1)
-                            .coerceAtMost(maxAmount)
-                    )
-                )
-            }
-            if (maxWidth < 300.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ScheduledStepper(
-                        label = "",
-                        value = defaults.customAmount.toString(),
-                        modifier = Modifier.fillMaxWidth(),
-                        compact = true,
-                        onMinus = amountMinus,
-                        onPlus = amountPlus
-                    )
-                    ReminderUnitSelector(
-                        selectedUnit = defaults.customUnit,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { unit ->
-                        update(defaults.copy(customUnit = unit))
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    ScheduledStepper(
-                        label = "",
-                        value = defaults.customAmount.toString(),
-                        modifier = Modifier.weight(0.92f),
-                        compact = true,
-                        onMinus = amountMinus,
-                        onPlus = amountPlus
-                    )
-                    ReminderUnitSelector(
-                        selectedUnit = defaults.customUnit,
-                        modifier = Modifier.weight(2.08f)
-                    ) { unit ->
-                        update(defaults.copy(customUnit = unit))
-                    }
-                }
-            }
-        }
-    }
-    Text(
-        text = "Time before the scheduled date.",
-        color = AppTheme.secondary,
-        fontSize = 11.5.sp,
-        lineHeight = 14.sp,
-        modifier = Modifier.padding(start = 14.dp, top = 6.dp)
-    )
-    Spacer(modifier = Modifier.height(12.dp))
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -637,42 +548,12 @@ fun ReminderConfigurationSettings() {
         }
     }
     Text(
-        text = "These defaults are used for new schedules. Existing schedules keep their saved reminders and action.",
+        text = "Mola reminds you 7, 3, and 1 day before. This action is used for new schedules.",
         color = AppTheme.secondary,
         fontSize = 12.5.sp,
         lineHeight = 16.sp,
         modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 4.dp)
     )
-}
-
-@Composable
-private fun ReminderUnitSelector(
-    selectedUnit: Int,
-    modifier: Modifier,
-    onSelect: (Int) -> Unit
-) {
-    Row(
-        modifier = modifier
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(50))
-            .background(AppTheme.card2.copy(alpha = 0.72f))
-            .border(
-                MolaGlass.borderWidth,
-                AppTheme.overlay.copy(alpha = 0.16f),
-                RoundedCornerShape(50)
-            )
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        listOf("Minutes", "Hours", "Days").forEachIndexed { index, label ->
-            ScheduledSegment(
-                label = label,
-                selected = selectedUnit == index,
-                modifier = Modifier.weight(1f),
-                compact = true
-            ) { onSelect(index) }
-        }
-    }
 }
 
 @Composable
