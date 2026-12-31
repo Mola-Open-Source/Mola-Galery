@@ -28,7 +28,7 @@ You do not need an account. Your photos and videos are not uploaded to the inter
 
 - **Library** shows all your photos and videos, newest first. New photos appear on their own, with no need to restart the app.
 - Pinch the grid to make thumbnails bigger or smaller, from 3 to 15 columns. Drag the thin scrollbar on the right to jump quickly through a long library.
-- Videos show their length, and favorites show a small heart, right on the thumbnail.
+- Videos show their length, favorites show a small heart and Live Photos show a small Live Photo icon at the top left of the thumbnail.
 - Tap **Select** to pick many items at once. You can also slide your finger sideways across items to select them quickly, then share or delete them together. Tap **Show Selected** to review only the picked items in a sheet that slides up from the bottom; tap an item there to mark or unmark it without it disappearing, use the share button to share the marked items, or tap **Select** to confirm the marked items and go back to picking.
 - Use the filter menu to sort by when items were added or taken, and to show only favorites, edited items, camera photos, items not in an album, photos, videos, screenshots, or items with a chosen star rating from 1 to 5. When you scroll the Library, the bottom bar changes into a Library button with **Year** / **Month** / **All** choices in the middle, so you can switch how photos are grouped; tap the Library button to go back to the full Library and Collections bar. **Year** groups the grid by year with larger thumbnails, **Month** groups it by month, and **All** shows the normal grid. The subtitle under **Library** follows the dates you scroll past.
 - Press and hold any item for quick actions such as copy, share, favorite, hide, remove, or set as wallpaper.
@@ -55,6 +55,7 @@ Search understands more than file names. Try an album name, a place, a date such
 ## Viewing Photos and Videos
 
 - Tap a photo to open it full screen. Swipe left or right for the next photo, or use the thumbnail strip at the bottom to jump to another one.
+- Live Photos keep their still photo and embedded motion together in one file. When **Autoplay Motion** is on, the motion plays once without sound when the photo opens, then the still photo returns. Tap **LIVE** or press and hold the photo to play the motion again. Extract Text and Check QR Code stay available from the three-dot menu.
 - Pinch to zoom in up to 15 times. The spot you pinch stays under your fingers, so small text is easier to read and the picture does not jump around when you zoom back out.
 - The date at the top also shows the place and time when that information is available.
 - With **Zoom to Fill Screen** off, a very tall portrait photo or video fills the width of the screen, from the time line under the date down to just above the bottom buttons.

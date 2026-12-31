@@ -477,6 +477,69 @@ private fun DrawScope.drawCollectionsIcon(color: Color) {
 }
 
 @Composable
+fun LivePhotoIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val strokeWidth = size.minDimension * 0.09f
+        drawCircle(color, size.minDimension * 0.13f, center)
+        drawCircle(
+            color,
+            size.minDimension * 0.29f,
+            center,
+            style = Stroke(width = strokeWidth)
+        )
+        drawArc(
+            color = color,
+            startAngle = -55f,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(
+                center.x - size.minDimension * 0.44f,
+                center.y - size.minDimension * 0.44f
+            ),
+            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = color,
+            startAngle = 35f,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(
+                center.x - size.minDimension * 0.44f,
+                center.y - size.minDimension * 0.44f
+            ),
+            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = color,
+            startAngle = 125f,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(
+                center.x - size.minDimension * 0.44f,
+                center.y - size.minDimension * 0.44f
+            ),
+            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+        drawArc(
+            color = color,
+            startAngle = 215f,
+            sweepAngle = 72f,
+            useCenter = false,
+            topLeft = Offset(
+                center.x - size.minDimension * 0.44f,
+                center.y - size.minDimension * 0.44f
+            ),
+            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
 fun PlayIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val path = Path().apply {

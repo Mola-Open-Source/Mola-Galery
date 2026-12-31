@@ -183,6 +183,7 @@ import id.mola.galery.data.ComputeBackend
 import id.mola.galery.data.ModelTier
 import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
+import id.mola.galery.data.LivePhotoSupport
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
@@ -8274,6 +8275,15 @@ fun MediaCell(
 ) {
     val cellContext = LocalContext.current
     val cellScope = rememberCoroutineScope()
+    var livePhoto by remember(item.uri, item.modifiedSeconds, item.sizeBytes) {
+        mutableStateOf(LivePhotoSupport.cached(item) != null)
+    }
+    LaunchedEffect(item.uri, item.modifiedSeconds, item.sizeBytes, item.video) {
+        if (!item.video && !livePhoto) {
+            delay(120L)
+            livePhoto = LivePhotoSupport.detect(cellContext, item) != null
+        }
+    }
     Box(
         modifier = Modifier
             .aspectRatio(1f)
@@ -8334,6 +8344,25 @@ fun MediaCell(
                     }
                 )
         )
+        if (livePhoto) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = (6f * badgeScale).dp,
+                        top = (5f * badgeScale).dp
+                    )
+                    .size((18f * badgeScale).dp)
+            ) {
+                LivePhotoIcon(
+                    Color.Black.copy(alpha = 0.65f),
+                    Modifier
+                        .offset(x = 0.5.dp, y = 1.dp)
+                        .size((18f * badgeScale).dp)
+                )
+                LivePhotoIcon(Color.White, Modifier.size((18f * badgeScale).dp))
+            }
+        }
         if (item.video || favorite) {
             Box(
                 modifier = Modifier

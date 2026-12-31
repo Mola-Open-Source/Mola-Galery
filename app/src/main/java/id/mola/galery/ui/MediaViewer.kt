@@ -40,6 +40,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
@@ -172,6 +175,8 @@ import id.mola.galery.data.moveToMolaTrash
 import id.mola.galery.data.restoreFromMolaTrash
 import id.mola.galery.data.specificMediaStoreUris
 import id.mola.galery.data.displayMolaName
+import id.mola.galery.data.LivePhotoInfo
+import id.mola.galery.data.LivePhotoSupport
 import id.mola.galery.data.loadCachedInsights
 import id.mola.galery.data.loadCachedLocation
 import id.mola.galery.data.MediaInsightsState
@@ -309,10 +314,60 @@ fun MediaViewer(
             loadPanoramaMetadata(context, currentItem)
         }
     }
+    var livePhotoInfo by remember(currentItem.uri) {
+        mutableStateOf<LivePhotoInfo?>(LivePhotoSupport.cached(currentItem))
+    }
+    var liveVideoUri by remember(currentItem.uri) { mutableStateOf<Uri?>(null) }
+    var livePlaying by remember(currentItem.uri) { mutableStateOf(false) }
+    var liveHoldPlaying by remember(currentItem.uri) { mutableStateOf(false) }
+    var liveReplayToken by remember(currentItem.uri) { mutableIntStateOf(0) }
+    var liveAutoplayDone by remember(currentItem.uri) { mutableStateOf(false) }
+    LaunchedEffect(
+        currentItem.uri,
+        currentItem.video,
+        currentItem.modifiedSeconds,
+        currentItem.sizeBytes
+    ) {
+        livePlaying = false
+        liveHoldPlaying = false
+        liveVideoUri = null
+        val targetItem = currentItem
+        if (targetItem.video) {
+            livePhotoInfo = null
+        } else {
+            val info = LivePhotoSupport.detect(context, targetItem)
+            if (viewerItems.getOrNull(pagerState.currentPage)?.uri != targetItem.uri) {
+                return@LaunchedEffect
+            }
+            livePhotoInfo = info
+            if (info != null) {
+                val extracted = LivePhotoSupport.extractMotion(context, targetItem, info)
+                if (extracted != null &&
+                    viewerItems.getOrNull(pagerState.currentPage)?.uri == targetItem.uri
+                ) {
+                    liveVideoUri = Uri.fromFile(extracted)
+                }
+            }
+        }
+    }
+    val privateLiveItems = remember { mutableSetOf<MediaItem>() }
+    LaunchedEffect(currentItem.uri, currentItem.vaultId, hiddenUris) {
+        if (currentItem.vaultId != null || currentItem.uri in hiddenUris) {
+            privateLiveItems.add(currentItem)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            privateLiveItems.toList().forEach { targetItem ->
+                LivePhotoSupport.deleteExtractedAsync(context, targetItem)
+            }
+            privateLiveItems.clear()
+        }
+    }
     var currentHasGainmap by remember(currentItem.uri) { mutableStateOf(false) }
     var currentWideGamut by remember(currentItem.uri) { mutableStateOf(false) }
     var currentVideoHdr by remember(currentItem.uri) { mutableStateOf(false) }
-    DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut, currentVideoHdr) {
+    DisposableEffect(fullHdr, currentItem.uri, currentHasGainmap, currentWideGamut, currentVideoHdr, livePlaying) {
         var activityContext: android.content.Context? = context
         while (activityContext is android.content.ContextWrapper &&
             activityContext !is android.app.Activity
@@ -320,13 +375,13 @@ fun MediaViewer(
             activityContext = activityContext.baseContext
         }
         val window = (activityContext as? android.app.Activity)?.window
-        val hdrActive = fullHdr && ((!currentItem.video && currentHasGainmap &&
+        val hdrActive = fullHdr && !livePlaying && ((!currentItem.video && currentHasGainmap &&
             Build.VERSION.SDK_INT >= 34) || (currentItem.video && currentVideoHdr))
-        val brightnessActive = fullHdr && ((!currentItem.video && (currentHasGainmap || currentWideGamut)) || (currentItem.video && currentVideoHdr))
+        val brightnessActive = fullHdr && !livePlaying && ((!currentItem.video && (currentHasGainmap || currentWideGamut)) || (currentItem.video && currentVideoHdr))
         if (window != null) {
             window.colorMode = when {
                 hdrActive -> android.content.pm.ActivityInfo.COLOR_MODE_HDR
-                !currentItem.video && currentWideGamut ->
+                !livePlaying && !currentItem.video && currentWideGamut ->
                     android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
                 else -> android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
             }
@@ -426,6 +481,47 @@ fun MediaViewer(
             panoramaHintVisible = true
             delay(3000)
             panoramaHintVisible = false
+        }
+    }
+    LaunchedEffect(
+        liveVideoUri,
+        currentItem.uri,
+        autoplayMotion,
+        panoramaActive,
+        infoOpen,
+        editorOpen,
+        slideshowPlaying,
+        editState
+    ) {
+        if (liveVideoUri != null && autoplayMotion && !liveAutoplayDone &&
+            !panoramaActive && !infoOpen && !editorOpen && !slideshowPlaying &&
+            editState == EditState()
+        ) {
+            delay(350L)
+            if (pagerState.settledPage == currentPage && !pagerState.isScrollInProgress &&
+                !liveAutoplayDone
+            ) {
+                liveAutoplayDone = true
+                liveReplayToken++
+                livePlaying = true
+            }
+        }
+    }
+    LaunchedEffect(
+        infoOpen,
+        editorOpen,
+        panoramaActive,
+        slideshowPlaying,
+        editState,
+        pagerState.isScrollInProgress
+    ) {
+        if (infoOpen || editorOpen || panoramaActive || slideshowPlaying ||
+            editState != EditState() ||
+            (pagerState.isScrollInProgress &&
+                kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.02f)
+        ) {
+            livePlaying = false
+            liveHoldPlaying = false
         }
     }
     var videoView by remember { mutableStateOf<VideoController?>(null) }
@@ -1040,8 +1136,38 @@ fun MediaViewer(
                         onPagerLockChange = { locked ->
                             if (pagerState.currentPage == page) pagerLocked = locked
                         },
+                        liveVideoUri = if (pagerState.currentPage == page &&
+                            livePlaying && !panoramaActive
+                        ) {
+                            liveVideoUri
+                        } else {
+                            null
+                        },
+                        liveReplayToken = liveReplayToken,
+                        onLiveEnded = {
+                            if (pagerState.currentPage == page) {
+                                livePlaying = false
+                                liveHoldPlaying = false
+                            }
+                        },
                         onLongPress = {
-                            if (pagerState.currentPage == page) startHoldCheck(item)
+                            if (pagerState.currentPage == page) {
+                                if (livePhotoInfo != null && liveVideoUri != null &&
+                                    !panoramaActive && editState == EditState()
+                                ) {
+                                    liveHoldPlaying = true
+                                    liveReplayToken++
+                                    livePlaying = true
+                                } else if (livePhotoInfo == null) {
+                                    startHoldCheck(item)
+                                }
+                            }
+                        },
+                        onLongPressEnd = {
+                            if (pagerState.currentPage == page && liveHoldPlaying) {
+                                liveHoldPlaying = false
+                                livePlaying = false
+                            }
                         }
                     )
                 }
@@ -1970,6 +2096,63 @@ fun MediaViewer(
             }
           }
 
+            if (livePhotoInfo != null && !currentItem.video && !infoOpen &&
+                !editorOpen && !panoramaActive && editState == EditState()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(start = 16.dp, top = 64.dp)
+                        .height(36.dp)
+                        .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f, pressEffect = true)
+                        .border(
+                            MolaGlass.borderWidth,
+                            Color.White.copy(alpha = 0.28f),
+                            RoundedCornerShape(50)
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            val targetItem = currentItem
+                            val targetInfo = livePhotoInfo
+                            scope.launch {
+                                if (liveVideoUri == null && targetInfo != null) {
+                                    val extracted = LivePhotoSupport.extractMotion(
+                                        context,
+                                        targetItem,
+                                        targetInfo
+                                    )
+                                    if (extracted != null &&
+                                        viewerItems.getOrNull(pagerState.currentPage)?.uri == targetItem.uri
+                                    ) {
+                                        liveVideoUri = Uri.fromFile(extracted)
+                                    }
+                                }
+                                if (viewerItems.getOrNull(pagerState.currentPage)?.uri == targetItem.uri &&
+                                    liveVideoUri != null
+                                ) {
+                                    liveHoldPlaying = false
+                                    liveReplayToken++
+                                    livePlaying = true
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    LivePhotoIcon(Color.White, Modifier.size(19.dp))
+                    Text(
+                        text = "LIVE",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
             if (panoramaMetadata != null && !infoOpen && !editorOpen &&
                 editState == EditState()
             ) {
@@ -2875,7 +3058,11 @@ fun ZoomableImage(
     shouldDecode: Boolean = false,
     onHdrState: (Boolean, Boolean) -> Unit = { _, _ -> },
     onPagerLockChange: (Boolean) -> Unit = {},
-    onLongPress: () -> Unit = {}
+    liveVideoUri: Uri? = null,
+    liveReplayToken: Int = 0,
+    onLiveEnded: () -> Unit = {},
+    onLongPress: () -> Unit = {},
+    onLongPressEnd: () -> Unit = {}
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -2887,7 +3074,10 @@ fun ZoomableImage(
     }
     DisposableEffect(isCurrent) {
         onDispose {
-            if (isCurrent) onPagerLockChange(false)
+            if (isCurrent) {
+                onPagerLockChange(false)
+                onLongPressEnd()
+            }
         }
     }
     val context = LocalContext.current
@@ -3133,9 +3323,13 @@ fun ZoomableImage(
                             val tracked = event.changes.firstOrNull { it.id == trackedId }
                             if (holdFired) {
                                 tracked?.consume()
-                                if (tracked == null || !tracked.pressed) {
+                                if (tracked == null || !tracked.pressed || pressed.size != 1) {
+                                    onLongPressEnd()
                                     holdPointerId = null
                                     holdFired = false
+                                    if (pressed.size > 1) {
+                                        suppressedPointerIds.addAll(pressed.map { it.id })
+                                    }
                                 }
                             } else if (pressed.size != 1 || tracked == null || !tracked.pressed) {
                                 if (pressed.size > 1) {
@@ -3250,6 +3444,17 @@ fun ZoomableImage(
                             )
                         }
                     }
+                }
+            }
+            val motionUri = liveVideoUri
+            if (motionUri != null) {
+                key(motionUri, liveReplayToken) {
+                    LivePhotoPlayer(
+                        uri = motionUri,
+                        fillBounds = fillBounds,
+                        onEnded = onLiveEnded,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -3383,6 +3588,9 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         private set
     var onPrepared: (() -> Unit)? = null
     var onRendering: (() -> Unit)? = null
+    var onEnded: (() -> Unit)? = null
+    var onPlaybackFailed: (() -> Unit)? = null
+    var fillBounds: Boolean = false
     val isPlaying: Boolean get() = runCatching { exo?.isPlaying == true || fallback?.isPlaying == true }.getOrDefault(false)
     val currentPosition: Int get() = runCatching {
         (exo?.currentPosition ?: fallback?.currentPosition?.toLong() ?: 0L).toInt()
@@ -3524,7 +3732,10 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
                         onPrepared?.invoke()
                         if (desiredPlaying == true) player.play()
                     }
-                    if (playbackState == Player.STATE_ENDED && !looping) desiredPlaying = false
+                    if (playbackState == Player.STATE_ENDED && !looping) {
+                        desiredPlaying = false
+                        onEnded?.invoke()
+                    }
                 }
                 override fun onRenderedFirstFrame() {
                     onRendering?.invoke()
@@ -3579,7 +3790,10 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
                 if (desiredPlaying == true) runCatching { it.start() }
             }
             created.setOnCompletionListener {
-                if (!it.isLooping) desiredPlaying = false
+                if (!it.isLooping) {
+                    desiredPlaying = false
+                    onEnded?.invoke()
+                }
             }
             created.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendering?.invoke()
@@ -3591,9 +3805,14 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
                     fallback = null
                     prepared = false
                     runCatching { player.release() }
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        if (!released && exo == null && fallback == null) createPlayer()
-                    }, 600)
+                    val failed = onPlaybackFailed
+                    if (failed != null) {
+                        failed.invoke()
+                    } else {
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            if (!released && exo == null && fallback == null) createPlayer()
+                        }, 600)
+                    }
                 }
                 true
             }
@@ -3601,6 +3820,7 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         } catch (e: Exception) {
             if (fallback == created) fallback = null
             runCatching { created.release() }
+            onPlaybackFailed?.invoke()
         }
     }
 
@@ -3621,7 +3841,13 @@ class VideoController(private val context: Context, private val uri: Uri, probe:
         val viewAspect = view.width.toFloat() / view.height.toFloat()
         val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
         val matrix = Matrix()
-        if (videoAspect > viewAspect) {
+        if (fillBounds) {
+            if (videoAspect > viewAspect) {
+                matrix.setScale(videoAspect / viewAspect, 1f, view.width / 2f, view.height / 2f)
+            } else {
+                matrix.setScale(1f, viewAspect / videoAspect, view.width / 2f, view.height / 2f)
+            }
+        } else if (videoAspect > viewAspect) {
             matrix.setScale(1f, viewAspect / videoAspect, view.width / 2f, view.height / 2f)
         } else {
             matrix.setScale(videoAspect / viewAspect, 1f, view.width / 2f, view.height / 2f)
@@ -3872,6 +4098,82 @@ private fun VideoPlayerReady(item: MediaItem, probe: VideoProbe, autoplayMotion:
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+}
+
+@Composable
+private fun LivePhotoPlayer(
+    uri: Uri,
+    fillBounds: Boolean,
+    onEnded: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val probeKey = "live|" + uri.toString()
+    var probe by remember(uri) {
+        mutableStateOf(videoProbeCache[probeKey])
+    }
+    LaunchedEffect(uri) {
+        if (videoProbeCache[probeKey] == null) {
+            val loaded = withContext(Dispatchers.IO) { probeVideo(context, uri) }
+                .copy(hdr = false, dolbyVision = false)
+            videoProbeCache[probeKey] = loaded
+            probe = loaded
+        }
+    }
+    val loadedProbe = probe
+    val controller = remember(uri, loadedProbe) {
+        loadedProbe?.let { readyProbe ->
+            VideoController(context, uri, readyProbe).also { created ->
+                created.fillBounds = fillBounds
+                created.setMuted(true)
+                created.setLooping(false)
+            }
+        }
+    }
+    val endedState = androidx.compose.runtime.rememberUpdatedState(onEnded)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                controller?.pause()
+                endedState.value()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    DisposableEffect(controller) {
+        if (controller != null) {
+            controller.onEnded = { endedState.value() }
+            controller.onPlaybackFailed = { endedState.value() }
+            controller.onPrepared = {
+                controller.setMuted(true)
+                controller.setLooping(false)
+                controller.start()
+            }
+            controller.start()
+        }
+        onDispose {
+            if (controller != null) {
+                controller.pause()
+                Handler(Looper.getMainLooper()).postDelayed({ controller.release() }, 150)
+            }
+        }
+    }
+    if (controller != null) {
+        AndroidView(
+            factory = { viewContext ->
+                TextureView(viewContext).also { textureView ->
+                    textureView.isClickable = false
+                    textureView.isFocusable = false
+                    controller.attachTexture(textureView)
+                }
+            },
+            modifier = modifier
+        )
     }
 }
 
