@@ -267,6 +267,8 @@ fun MediaViewer(
     onRecentMediaChanged: () -> Unit = {},
     onMediaInfoMetadataChanged: () -> Unit = {},
     hiddenUris: Set<Uri>,
+    scheduledUris: Set<String> = emptySet(),
+    onScheduleReminder: (MediaItem) -> Unit = {},
     onToggleHidden: (MediaItem) -> Unit,
     inTrash: Boolean = false,
     onBack: () -> Unit
@@ -2483,6 +2485,21 @@ fun MediaViewer(
                             liveHoldPlaying = false
                             saveFrameItem = currentItem
                         }
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
+                    MenuRow(
+                        if (currentItem.uriString in scheduledUris) {
+                            "Edit Schedule"
+                        } else {
+                            "Schedule Reminder"
+                        },
+                        false,
+                        icon = {
+                            CalendarIcon(Color.White, Modifier.size(19.dp))
+                        }
+                    ) {
+                        ellipsisMenuOpen = false
+                        onScheduleReminder(currentItem)
                     }
                     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.18f)))
                     MenuRow("Add To", false, panah = true, icon = {

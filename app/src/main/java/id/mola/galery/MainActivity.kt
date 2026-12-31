@@ -44,6 +44,7 @@ import id.mola.galery.data.MolaAdvanceSecurity
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
+import id.mola.galery.data.ScheduledReminders
 import id.mola.galery.util.crashFile
 import id.mola.galery.util.installCrashHandler
 
@@ -112,6 +113,7 @@ class MainActivity : ComponentActivity() {
             text
         }.getOrNull()
         runCatching { MolaVault.clearDecryptedCache(this) }
+        runCatching { ScheduledReminders.rescheduleAll(this) }
         SingletonImageLoader.setUnsafe(
             ImageLoader.Builder(this)
                 .memoryCache {

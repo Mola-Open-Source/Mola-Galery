@@ -587,6 +587,46 @@ fun ClockIcon(color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
+fun CalendarIcon(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.09f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(size.width * 0.10f, size.height * 0.16f),
+            size = Size(size.width * 0.80f, size.height * 0.74f),
+            cornerRadius = CornerRadius(size.minDimension * 0.12f, size.minDimension * 0.12f),
+            style = Stroke(width = strokeWidth)
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.10f, size.height * 0.36f),
+            Offset(size.width * 0.90f, size.height * 0.36f),
+            strokeWidth,
+            StrokeCap.Round
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.30f, size.height * 0.08f),
+            Offset(size.width * 0.30f, size.height * 0.24f),
+            strokeWidth,
+            StrokeCap.Round
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.70f, size.height * 0.08f),
+            Offset(size.width * 0.70f, size.height * 0.24f),
+            strokeWidth,
+            StrokeCap.Round
+        )
+        drawCircle(color, size.minDimension * 0.055f, Offset(size.width * 0.34f, size.height * 0.56f))
+        drawCircle(color, size.minDimension * 0.055f, Offset(size.width * 0.52f, size.height * 0.56f))
+        drawCircle(color, size.minDimension * 0.055f, Offset(size.width * 0.70f, size.height * 0.56f))
+        drawCircle(color, size.minDimension * 0.055f, Offset(size.width * 0.34f, size.height * 0.74f))
+        drawCircle(color, size.minDimension * 0.055f, Offset(size.width * 0.52f, size.height * 0.74f))
+    }
+}
+
+@Composable
 fun EyeOffIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val strokeWidth = 1.7.dp.toPx()

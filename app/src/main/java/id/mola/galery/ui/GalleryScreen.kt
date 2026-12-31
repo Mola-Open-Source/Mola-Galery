@@ -186,6 +186,8 @@ import id.mola.galery.data.OptionalModelPack
 import id.mola.galery.data.deleteMediaDirectly
 import id.mola.galery.data.LivePhotoInfo
 import id.mola.galery.data.LivePhotoSupport
+import id.mola.galery.data.ScheduledReminder
+import id.mola.galery.data.ScheduledReminders
 import id.mola.galery.data.loadMedia
 import id.mola.galery.data.gridThumbSize
 import id.mola.galery.data.loadMediaFirst
@@ -479,6 +481,34 @@ fun MolaScreen() {
     var saveFrameLiveInfo by remember { mutableStateOf<LivePhotoInfo?>(null) }
     var contextLivePhotoInfo by remember { mutableStateOf<LivePhotoInfo?>(null) }
     var contextLivePhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var scheduledReminders by remember {
+        mutableStateOf(ScheduledReminders.load(context))
+    }
+    var scheduleEditorItem by remember { mutableStateOf<MediaItem?>(null) }
+    var scheduledListOpen by remember { mutableStateOf(false) }
+    val scheduleScope = rememberCoroutineScope()
+    val scheduledUriSet = remember(scheduledReminders) {
+        scheduledReminders.map { it.uriString }.toSet()
+    }
+    fun refreshScheduledReminders() {
+        scheduleScope.launch {
+            scheduledReminders = withContext(Dispatchers.IO) {
+                val loaded = ScheduledReminders.load(context)
+                val missing = loaded.filter {
+                    !ScheduledReminders.mediaExists(context, it.uriString)
+                }
+                missing.forEach { ScheduledReminders.delete(context, it.id) }
+                if (missing.isEmpty()) loaded else ScheduledReminders.load(context)
+            }
+        }
+    }
+    DisposableEffect(updateLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshScheduledReminders()
+        }
+        updateLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { updateLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(
         contextItem?.uri,
         contextItem?.modifiedSeconds,
@@ -2365,6 +2395,7 @@ fun MolaScreen() {
                                                         thumbSize = effectiveGridThumbPx,
                                                         badgeScale = cellBadgeScale,
                                                         favorite = item.uri in favorites,
+                                                        scheduled = item.uriString in scheduledUriSet,
                                                         selected = item.uri in selectedUris,
                                                         selectMode = selectMode,
                                                         onLongClick = cellLongClick,
@@ -2523,6 +2554,8 @@ fun MolaScreen() {
                                             showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null
                                             collectionsDetail = true
                                         },
+                                        scheduledReminders = scheduledReminders,
+                                        onScheduledClick = { scheduledListOpen = true },
                                         onFavoritesClick = {
                                             filter = 1
                                             showHidden = false; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null
@@ -3782,6 +3815,19 @@ fun MolaScreen() {
                                 contextItem = null
                             }
                             ContextMenuDivider()
+                            ContextMenuRow(
+                                if (menuItem.uriString in scheduledUriSet) {
+                                    "Edit Schedule"
+                                } else {
+                                    "Schedule Reminder"
+                                },
+                                false,
+                                { CalendarIcon(AppTheme.text, Modifier.size(20.dp)) }
+                            ) {
+                                scheduleEditorItem = menuItem
+                                contextItem = null
+                            }
+                            ContextMenuDivider()
                             ContextMenuRow("Show in All Photos", false, { LibraryIcon(AppTheme.text, Modifier.size(20.dp)) }) {
                                 if (menuItem.vaultId != null || menuItem.uri.toString() in hiddenKeys) {
                                     toggleHide(menuItem)
@@ -4738,6 +4784,8 @@ fun MolaScreen() {
                             )
                         },
                         hiddenUris = hiddenKeys.map { Uri.parse(it) }.toSet(),
+                        scheduledUris = scheduledUriSet,
+                        onScheduleReminder = { item -> scheduleEditorItem = item },
                         onToggleHidden = { item -> toggleHide(item) },
                         inTrash = showTrash,
                         onBack = {
@@ -4746,6 +4794,102 @@ fun MolaScreen() {
                         }
                     )
                 }
+            }
+            if (scheduledListOpen) {
+                ScheduledReminderList(
+                    schedules = scheduledReminders,
+                    itemsByUri = allItems.associateBy { it.uriString },
+                    onBack = { scheduledListOpen = false },
+                    onOpen = { schedule ->
+                        val scheduledItems = scheduledReminders.map { reminder ->
+                            allItems.firstOrNull { it.uriString == reminder.uriString }
+                                ?: reminder.mediaItem()
+                        }
+                        val index = scheduledReminders.indexOfFirst { it.id == schedule.id }
+                        if (index >= 0) {
+                            openedItems = scheduledItems
+                            openedIndex = index
+                        }
+                    },
+                    onEdit = { schedule ->
+                        scheduleEditorItem = allItems.firstOrNull {
+                            it.uriString == schedule.uriString
+                        } ?: schedule.mediaItem()
+                    },
+                    onDone = { schedule ->
+                        scheduleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                ScheduledReminders.complete(context, schedule.id)
+                            }
+                            refreshScheduledReminders()
+                        }
+                    },
+                    onDelete = { schedule ->
+                        scheduleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                ScheduledReminders.delete(context, schedule.id)
+                            }
+                            refreshScheduledReminders()
+                        }
+                    },
+                    backEnabled = !viewerOpen
+                )
+            }
+            val editingScheduleItem = scheduleEditorItem
+            if (editingScheduleItem != null) {
+                val existingSchedule = scheduledReminders.firstOrNull {
+                    it.uriString == editingScheduleItem.uriString
+                }
+                val protectedReason = when {
+                    editingScheduleItem.vaultId != null ->
+                        "Encrypted Hidden and Recently Deleted items cannot be scheduled, so their message and thumbnail never appear in a notification."
+                    editingScheduleItem.trashed || showTrash ->
+                        "Restore this item before scheduling a reminder."
+                    editingScheduleItem.uriString in hiddenKeys ->
+                        "Unhide this item before scheduling a reminder, so its message and thumbnail never appear in a notification."
+                    else -> null
+                }
+                ScheduledReminderEditor(
+                    item = editingScheduleItem,
+                    existing = existingSchedule,
+                    protectedReason = protectedReason,
+                    onDismiss = { scheduleEditorItem = null },
+                    onSave = { draft ->
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        }
+                        scheduleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                ScheduledReminders.upsert(
+                                    context,
+                                    editingScheduleItem,
+                                    draft
+                                )
+                            }
+                            refreshScheduledReminders()
+                            scheduleEditorItem = null
+                        }
+                    },
+                    onDelete = {
+                        val target = existingSchedule
+                        scheduleScope.launch {
+                            if (target != null) {
+                                withContext(Dispatchers.IO) {
+                                    ScheduledReminders.delete(context, target.id)
+                                }
+                            }
+                            refreshScheduledReminders()
+                            scheduleEditorItem = null
+                        }
+                    }
+                )
             }
         }
     }
@@ -5075,6 +5219,7 @@ private fun CollectionPageCard(entry: CollectionPageEntry, modifier: Modifier, h
                     "warning" -> WarningIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
                     "person" -> PersonIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
                     "clock" -> ClockIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
+                    "calendar" -> CalendarIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
                     "share" -> ShareIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
                     "star" -> StarIcon(Color(0xFFFFC107), Modifier.size(if (hero) 44.dp else 30.dp), filled = true)
                     "collections" -> CollectionsIcon(AppTheme.secondary, Modifier.size(if (hero) 44.dp else 30.dp))
@@ -5551,6 +5696,8 @@ fun CollectionsScreen(
     featuredContent: Boolean,
     onUtilityClick: (String) -> Unit,
     onOpenSectionsChange: (Map<String, Boolean>) -> Unit,
+    scheduledReminders: List<ScheduledReminder> = emptyList(),
+    onScheduledClick: () -> Unit = {},
     onAlbumClick: (String) -> Unit,
     onAlbumLongClick: (String, MediaItem?, Int) -> Unit,
     onMediaTypeClick: (Int) -> Unit,
@@ -5605,11 +5752,15 @@ fun CollectionsScreen(
             "pinned_visible",
             setOf("Favorites", "Rated", "Recently Saved", "Map")
         )!!.toSet()
-        val migrated = if (preferences.getBoolean("pinned_rated_added", false)) {
+        var migrated = if (preferences.getBoolean("pinned_rated_added", false)) {
             saved
         } else {
             preferences.edit().putBoolean("pinned_rated_added", true).apply()
             saved + "Rated"
+        }
+        if (!preferences.getBoolean("pinned_scheduled_added", false)) {
+            preferences.edit().putBoolean("pinned_scheduled_added", true).apply()
+            migrated = migrated + "Scheduled"
         }
         mutableStateOf(migrated)
     }
@@ -5808,19 +5959,48 @@ fun CollectionsScreen(
                     )
                 }
                 "pinned" -> {
-                    val pinnedEntries = listOf("Favorites", "Rated", "Recently Saved", "Map")
-                        .filter { editPinnedMode || it in visiblePinned }
+                    val nearestSchedule = scheduledReminders.firstOrNull()
+                    val pinnedEntries = listOf(
+                        "Scheduled", "Favorites", "Rated", "Recently Saved", "Map"
+                    )
+                        .filter {
+                            (editPinnedMode || it in visiblePinned) &&
+                                (it != "Scheduled" || editPinnedMode ||
+                                    scheduledReminders.isNotEmpty())
+                        }
                         .map { pinnedName ->
                             CollectionPageEntry(
                                 title = pinnedName,
-                                coverItem = pinnedCovers[pinnedName],
+                                subtitle = if (pinnedName == "Scheduled" &&
+                                    nearestSchedule != null
+                                ) {
+                                    "${scheduledReminders.size} · " +
+                                        scheduledDateLabel(nearestSchedule.eventMillis)
+                                } else {
+                                    ""
+                                },
+                                coverItem = if (pinnedName == "Scheduled") {
+                                    nearestSchedule?.let { schedule ->
+                                        allItems.firstOrNull {
+                                            it.uriString == schedule.uriString
+                                        } ?: schedule.mediaItem()
+                                    }
+                                } else {
+                                    pinnedCovers[pinnedName]
+                                },
                                 heart = pinnedName == "Favorites",
-                                icon = when (pinnedName) { "Map" -> "map"; "Rated" -> "star"; else -> "clock" },
+                                icon = when (pinnedName) {
+                                    "Map" -> "map"
+                                    "Rated" -> "star"
+                                    "Scheduled" -> "calendar"
+                                    else -> "clock"
+                                },
                                 onClick = {
                                     if (editPinnedMode) {
                                         onPinnedChange(pinnedName)
                                     } else {
                                         when (pinnedName) {
+                                            "Scheduled" -> onScheduledClick()
                                             "Favorites" -> onFavoritesClick()
                                             "Rated" -> onSpecialClick("rated")
                                             "Recently Saved" -> onRecentClick()
@@ -6051,8 +6231,14 @@ fun CollectionsScreen(
                                 }
                             }
                         ) {
-                            val pinnedList = listOf("Favorites", "Rated", "Recently Saved", "Map")
-                                .filter { editPinnedMode || it in visiblePinned }
+                            val nearestSchedule = scheduledReminders.firstOrNull()
+                            val pinnedList = listOf(
+                                "Scheduled", "Favorites", "Rated", "Recently Saved", "Map"
+                            ).filter {
+                                (editPinnedMode || it in visiblePinned) &&
+                                    (it != "Scheduled" || editPinnedMode ||
+                                        scheduledReminders.isNotEmpty())
+                            }
                             if (pinnedList.isEmpty()) {
                                 Text(
                                     text = "Nothing is pinned. Tap Edit to choose.",
@@ -6065,24 +6251,43 @@ fun CollectionsScreen(
                                     contentPadding = PaddingValues(end = 4.dp)
                                 ) {
                                     items(pinnedList, key = { it }, contentType = { "pinned" }) { pinnedName ->
+                                        val scheduledCover = if (pinnedName == "Scheduled") {
+                                            nearestSchedule?.let { schedule ->
+                                                allItems.firstOrNull {
+                                                    it.uriString == schedule.uriString
+                                                } ?: schedule.mediaItem()
+                                            }
+                                        } else {
+                                            null
+                                        }
                                         PinnedCard(
                                             pinnedName,
                                             pinnedName == "Favorites",
-                                            pinnedCovers[pinnedName]?.uri,
+                                            scheduledCover?.uri ?: pinnedCovers[pinnedName]?.uri,
                                             pinnedName == "Map",
                                             star = pinnedName == "Rated",
+                                            scheduled = pinnedName == "Scheduled",
+                                            subtitle = if (pinnedName == "Scheduled" &&
+                                                nearestSchedule != null
+                                            ) {
+                                                "${scheduledReminders.size} · " +
+                                                    scheduledDateLabel(nearestSchedule.eventMillis)
+                                            } else {
+                                                ""
+                                            },
                                             modifier = Modifier
                                                 .width(listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize])
                                                 .alpha(
                                                     if (editPinnedMode && pinnedName !in visiblePinned) 0.35f else 1f
                                                 ),
-                                            coverItem = pinnedCovers[pinnedName],
+                                            coverItem = scheduledCover ?: pinnedCovers[pinnedName],
                                             cardHeight = listOf(110.dp, 150.dp, 220.dp)[collectionsCardSize]
                                         ) {
                                             if (editPinnedMode) {
                                                 onPinnedChange(pinnedName)
                                             } else {
                                                 when (pinnedName) {
+                                                    "Scheduled" -> onScheduledClick()
                                                     "Favorites" -> onFavoritesClick()
                                                     "Rated" -> onSpecialClick("rated")
                                                     "Recently Saved" -> onRecentClick()
@@ -7463,7 +7668,7 @@ fun HiddenSettingsPage(onClose: () -> Unit, onMediaChanged: () -> Unit = {}) {
 }
 
 @Composable
-fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modifier: Modifier, coverItem: MediaItem? = null, star: Boolean = false, cardHeight: Dp = 112.dp, onClick: () -> Unit) {
+fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modifier: Modifier, coverItem: MediaItem? = null, star: Boolean = false, scheduled: Boolean = false, subtitle: String = "", cardHeight: Dp = 112.dp, onClick: () -> Unit) {
     val context = LocalContext.current
     Box(
         modifier = modifier
@@ -7503,7 +7708,7 @@ fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modif
                     )
             )
         }
-        if (heart || map || star) {
+        if (heart || map || star || scheduled) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -7513,22 +7718,40 @@ fun PinnedCard(name: String, heart: Boolean, coverUri: Uri?, map: Boolean, modif
                     HeartIcon(if (coverUri != null) Color.White else AppTheme.text, Modifier.size(17.dp), filled = true)
                 } else if (star) {
                     StarIcon(Color(0xFFFFC107), Modifier.size(17.dp), filled = true)
+                } else if (scheduled) {
+                    CalendarIcon(if (coverUri != null) Color.White else AppTheme.text, Modifier.size(17.dp))
                 } else {
                     MapIcon(if (coverUri != null) Color.White else AppTheme.text, Modifier.size(17.dp))
                 }
             }
         }
-        Text(
-            text = name,
-            color = if (coverUri != null) Color.White else AppTheme.text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 12.dp, bottom = 10.dp, end = 12.dp)
-        )
+        ) {
+            Text(
+                text = name,
+                color = if (coverUri != null) Color.White else AppTheme.text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = if (coverUri != null) {
+                        Color.White.copy(alpha = 0.82f)
+                    } else {
+                        GrayColor
+                    },
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -8315,6 +8538,7 @@ fun MediaCell(
     thumbSize: Int = 384,
     badgeScale: Float = 1f,
     favorite: Boolean = false,
+    scheduled: Boolean = false,
     selected: Boolean,
     selectMode: Boolean,
     onLongClick: () -> Unit = {},
@@ -8408,6 +8632,25 @@ fun MediaCell(
                         .size((18f * badgeScale).dp)
                 )
                 LivePhotoIcon(Color.White, Modifier.size((18f * badgeScale).dp))
+            }
+        }
+        if (scheduled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        end = (6f * badgeScale).dp,
+                        top = (5f * badgeScale).dp
+                    )
+                    .size((17f * badgeScale).dp)
+            ) {
+                CalendarIcon(
+                    Color.Black.copy(alpha = 0.65f),
+                    Modifier
+                        .offset(x = 0.5.dp, y = 1.dp)
+                        .size((17f * badgeScale).dp)
+                )
+                CalendarIcon(Color.White, Modifier.size((17f * badgeScale).dp))
             }
         }
         if (item.video || favorite) {
