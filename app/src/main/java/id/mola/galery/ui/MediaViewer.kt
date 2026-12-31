@@ -2105,14 +2105,15 @@ fun MediaViewer(
           }
 
             if (livePhotoInfo != null && !currentItem.video && !infoOpen &&
-                !editorOpen && !panoramaActive && editState == EditState()
+                !editorOpen && !panoramaActive && editState == EditState() &&
+                (!zoomToFill || chromeVisible)
             ) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .statusBarsPadding()
                         .padding(start = 16.dp, top = 64.dp)
-                        .height(36.dp)
+                        .height(30.dp)
                         .liquidGlass(RoundedCornerShape(50), tintAlpha = 0.32f, blurDp = 2f, pressEffect = true)
                         .border(
                             MolaGlass.borderWidth,
@@ -2147,15 +2148,15 @@ fun MediaViewer(
                                 }
                             }
                         }
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    LivePhotoIcon(Color.White, Modifier.size(19.dp))
+                    LivePhotoIcon(Color.White, Modifier.size(16.dp))
                     Text(
                         text = "LIVE",
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
