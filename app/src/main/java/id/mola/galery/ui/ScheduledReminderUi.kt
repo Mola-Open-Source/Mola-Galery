@@ -662,7 +662,7 @@ fun ReminderConfigurationSettings() {
                     AppTheme.overlay.copy(alpha = 0.16f),
                     RoundedCornerShape(50)
                 )
-                .padding(2.dp),
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ScheduledSegment(
@@ -682,17 +682,6 @@ fun ReminderConfigurationSettings() {
                 update(defaults.copy(action = ScheduledReminderAction.RING))
             }
         }
-        Text(
-            text = if (defaults.action == ScheduledReminderAction.RING) {
-                "Rings up to 2 minutes. Do Not Disturb still applies."
-            } else {
-                "Normal notification with message and thumbnail."
-            },
-            color = AppTheme.secondary,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            modifier = Modifier.padding(top = 5.dp)
-        )
     }
     Text(
         text = "These defaults are used for new schedules. Existing schedules keep their saved reminders and action.",
@@ -724,14 +713,14 @@ private fun ReminderUnitSelector(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(50))
                 .background(AppTheme.card2.copy(alpha = 0.72f))
                 .border(
                     MolaGlass.borderWidth,
                     AppTheme.overlay.copy(alpha = 0.16f),
-                    RoundedCornerShape(12.dp)
+                    RoundedCornerShape(50)
                 )
-                .padding(2.dp),
+                .padding(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             listOf("Minutes", "Hours", "Days").forEachIndexed { index, label ->
@@ -1005,7 +994,7 @@ private fun ScheduledStepper(
 ) {
     val largeFont = LocalDensity.current.fontScale > 1.15f
     val controlHeight = if (compact) 38.dp else 44.dp
-    val cornerRadius = if (compact) 12.dp else 14.dp
+    val cornerRadius = if (compact) 50.dp else 14.dp
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = label,
@@ -1129,7 +1118,7 @@ private fun ScheduledSegment(
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = if (compact) 34.dp else 40.dp)
+            .heightIn(min = if (compact) 30.dp else 40.dp)
             .clip(RoundedCornerShape(50))
             .background(if (selected) Color(0xFF409CFF) else Color.Transparent)
             .clickable(
@@ -1138,7 +1127,7 @@ private fun ScheduledSegment(
             ) { onClick() }
             .padding(
                 horizontal = if (compact) 4.dp else 6.dp,
-                vertical = if (compact) 4.dp else 7.dp
+                vertical = if (compact) 3.dp else 7.dp
             ),
         contentAlignment = Alignment.Center
     ) {
