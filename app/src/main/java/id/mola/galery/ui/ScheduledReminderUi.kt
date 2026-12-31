@@ -3,7 +3,9 @@ package id.mola.galery.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,8 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -465,12 +469,18 @@ fun ScheduledReminderEditor(
                                 val action = existing?.action
                                     ?: defaults?.action
                                     ?: ScheduledReminderAction.NOTIFICATION
-                                error = if (eventMillis <= now + 30_000L) {
-                                    "Choose a date and time in the future."
-                                } else {
-                                    null
+                                error = when {
+                                    eventMillis <= now + 30_000L ->
+                                        "Choose a date and time in the future."
+                                    android.os.Build.VERSION.SDK_INT >= 33 &&
+                                        androidx.core.content.ContextCompat.checkSelfPermission(
+                                            context,
+                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                        ) != android.content.pm.PackageManager.PERMISSION_GRANTED ->
+                                        "Allow notifications, then save again."
+                                    else -> null
                                 }
-                                if (error == null) {
+                                if (error == null || error == "Allow notifications, then save again.") {
                                     onSave(
                                         ScheduledReminderDraft(
                                             message = message,
@@ -548,7 +558,7 @@ fun ReminderConfigurationSettings() {
         }
     }
     Text(
-        text = "Mola reminds you 7, 3, and 1 day before. This action is used for new schedules.",
+        text = "Mola reminds you 7, 3, and 1 day before, and at the set time.",
         color = AppTheme.secondary,
         fontSize = 12.5.sp,
         lineHeight = 16.sp,
@@ -556,6 +566,7 @@ fun ReminderConfigurationSettings() {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScheduledReminderList(
     schedules: List<ScheduledReminder>,
@@ -649,117 +660,130 @@ fun ScheduledReminderList(
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 8.dp,
-                        bottom = 28.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(schedules, key = { it.id }) { schedule ->
-                        val item = itemsByUri[schedule.uriString] ?: schedule.mediaItem()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(AppTheme.card)
-                                .border(
-                                    MolaGlass.borderWidth,
-                                    AppTheme.overlay.copy(alpha = 0.14f),
-                                    RoundedCornerShape(20.dp)
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { onOpen(schedule) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                var menuSchedule by remember { mutableStateOf<ScheduledReminder?>(null) }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            start = 2.dp,
+                            end = 2.dp,
+                            top = 2.dp,
+                            bottom = 28.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(schedules, key = { it.id }) { schedule ->
+                            val item = itemsByUri[schedule.uriString] ?: schedule.mediaItem()
                             Box(
                                 modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .aspectRatio(1f)
                                     .background(AppTheme.card2)
+                                    .combinedClickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = { onOpen(schedule) },
+                                        onLongClick = { menuSchedule = schedule }
+                                    )
                             ) {
                                 ThumbImage(
                                     item = item,
-                                    sizePx = 256,
+                                    sizePx = 384,
                                     contentDescription = schedule.message,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                if (schedule.action == ScheduledReminderAction.RING) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(5.dp)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.55f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { menuSchedule = schedule },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "•••",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.45f))
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CalendarIcon(Color.White, Modifier.size(12.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = SimpleDateFormat("d MMM · HH.mm", Locale.US)
+                                            .format(Date(schedule.eventMillis)),
+                                        color = Color.White,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (schedule.action == ScheduledReminderAction.RING) {
                                         SpeakerIcon(Color.White, false, Modifier.size(12.dp))
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = schedule.message,
-                                    color = AppTheme.text,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = scheduledDateLabel(schedule.eventMillis),
-                                    color = AppTheme.secondary,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = scheduledRemainingLabel(schedule) +
-                                        if (schedule.repeatYearly) " · Yearly" else "",
-                                    color = AppTheme.secondary,
-                                    fontSize = 12.5.sp,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = if (schedule.action == ScheduledReminderAction.RING) {
-                                        "Notification + ring"
-                                    } else {
-                                        "Notification only"
-                                    },
-                                    color = AppTheme.secondary,
-                                    fontSize = 12.5.sp,
-                                    maxLines = 1
-                                )
-                            }
+                        }
+                    }
+                    val selected = menuSchedule
+                    if (selected != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { menuSchedule = null },
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
                             Column(
-                                horizontalAlignment = Alignment.End,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(AppTheme.card)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {}
+                                    .padding(8.dp)
                             ) {
-                                ScheduledSmallButton("Edit") { onEdit(schedule) }
-                                ScheduledSmallButton("Done") { onDone(schedule) }
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFFF6B61).copy(alpha = 0.14f))
-                                        .clickable(
-                                            interactionSource = remember {
-                                                MutableInteractionSource()
-                                            },
-                                            indication = null
-                                        ) { onDelete(schedule) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    TrashIcon(Color(0xFFFF6B61), Modifier.size(16.dp))
+                                Text(
+                                    text = selected.message,
+                                    color = AppTheme.text,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                                ScheduledMenuRow("Edit") {
+                                    menuSchedule = null
+                                    onEdit(selected)
+                                }
+                                ScheduledMenuRow("Done") {
+                                    menuSchedule = null
+                                    onDone(selected)
+                                }
+                                ScheduledMenuRow("Delete", danger = true) {
+                                    menuSchedule = null
+                                    onDelete(selected)
                                 }
                             }
                         }
@@ -767,6 +791,30 @@ fun ScheduledReminderList(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScheduledMenuRow(
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .padding(horizontal = 10.dp, vertical = 12.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (danger) Color(0xFFFF6B61) else AppTheme.text,
+            fontSize = 15.sp
+        )
     }
 }
 

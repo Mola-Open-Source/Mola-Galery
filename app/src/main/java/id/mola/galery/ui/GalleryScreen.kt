@@ -493,12 +493,7 @@ fun MolaScreen() {
     fun refreshScheduledReminders() {
         scheduleScope.launch {
             scheduledReminders = withContext(Dispatchers.IO) {
-                val loaded = ScheduledReminders.load(context)
-                val missing = loaded.filter {
-                    !ScheduledReminders.mediaExists(context, it.uriString)
-                }
-                missing.forEach { ScheduledReminders.delete(context, it.id) }
-                if (missing.isEmpty()) loaded else ScheduledReminders.load(context)
+                ScheduledReminders.load(context)
             }
         }
     }
@@ -5157,17 +5152,18 @@ fun MolaScreen() {
                             notificationPermissionLauncher.launch(
                                 Manifest.permission.POST_NOTIFICATIONS
                             )
-                        }
-                        scheduleScope.launch {
-                            withContext(Dispatchers.IO) {
-                                ScheduledReminders.upsert(
-                                    context,
-                                    editingScheduleItem,
-                                    draft
-                                )
+                        } else {
+                            scheduleScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    ScheduledReminders.upsert(
+                                        context,
+                                        editingScheduleItem,
+                                        draft
+                                    )
+                                }
+                                refreshScheduledReminders()
+                                scheduleEditorItem = null
                             }
-                            refreshScheduledReminders()
-                            scheduleEditorItem = null
                         }
                     },
                     onDelete = {

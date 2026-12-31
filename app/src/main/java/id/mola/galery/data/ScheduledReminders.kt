@@ -129,7 +129,8 @@ object ScheduledReminders {
     fun fixedOffsetsMinutes(): List<Long> = listOf(
         7L * 24L * 60L,
         3L * 24L * 60L,
-        24L * 60L
+        24L * 60L,
+        0L
     )
 
     fun loadDefaults(context: Context): ScheduledReminderDefaults {
@@ -181,7 +182,11 @@ object ScheduledReminders {
         val migrated = schedule.copy(offsetsMinutes = fixed)
         if (!markPastOffsets) return migrated
         val pastKeys = fixed
-            .filter { migrated.triggerMillis(it) <= now }
+            .filter { offset ->
+                val trigger = migrated.triggerMillis(offset)
+                trigger <= now &&
+                    !(offset == 0L && trigger >= now - 24L * 60L * 60L * 1000L)
+            }
             .map { migrated.firedKey(it) }
         return migrated.copy(firedKeys = migrated.firedKeys + pastKeys)
     }
@@ -456,7 +461,7 @@ object ScheduledReminders {
         } else {
             when {
                 offsetMinutes < 0L -> "Snoozed reminder · $eventText"
-                offsetMinutes == 0L -> "Today · $eventText"
+                offsetMinutes == 0L -> "Now · $eventText"
                 offsetMinutes % (24L * 60L) == 0L -> {
                     val days = offsetMinutes / (24L * 60L)
                     "$days day${if (days == 1L) "" else "s"} to go · $eventText"
@@ -558,24 +563,24 @@ object ScheduledReminders {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
         val pendingIntent = alarmPendingIntent(context, reminder, offsetMinutes, kind)
         runCatching {
-            if (reminder.action == ScheduledReminderAction.RING && kind != "stop") {
-                val showIntent = PendingIntent.getActivity(
-                    context,
-                    requestCode(reminder.id, "show", offsetMinutes),
-                    Intent(context, MainActivity::class.java).apply {
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        )
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                alarmManager.setAlarmClock(
-                    AlarmManager.AlarmClockInfo(triggerMillis, showIntent),
-                    pendingIntent
-                )
-            } else if (Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()) {
+            val showIntent = PendingIntent.getActivity(
+                context,
+                requestCode(reminder.id, "show", offsetMinutes),
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerMillis, showIntent),
+                pendingIntent
+            )
+        }.recoverCatching {
+            if (Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()) {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
                     triggerMillis,
@@ -588,12 +593,6 @@ object ScheduledReminders {
                     pendingIntent
                 )
             }
-        }.recoverCatching {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerMillis,
-                pendingIntent
-            )
         }
     }
 
@@ -772,7 +771,7 @@ object ScheduledReminders {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_SCHEDULES, array.toString())
-            .apply()
+            .commit()
     }
 }
 
@@ -825,10 +824,6 @@ class ScheduledReminderReceiver : BroadcastReceiver() {
                         val current = ScheduledReminders.load(context)
                             .firstOrNull { it.id == id }
                         if (current == null) return@thread
-                        if (!ScheduledReminders.mediaExists(context, current.uriString)) {
-                            ScheduledReminders.delete(context, id)
-                            return@thread
-                        }
                         val fired = ScheduledReminders.markFired(context, id, offset)
                             ?: return@thread
                         ScheduledReminders.showNotification(context, fired, offset)
