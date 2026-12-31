@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,12 +38,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -197,169 +201,250 @@ fun ScheduledReminderEditor(
             ) { onDismiss() }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 430.dp)
-                .fillMaxWidth()
-                .heightIn(max = 760.dp)
-                .liquidGlass(RoundedCornerShape(30.dp), useLens = false, tintAlpha = 0.58f, blurDp = 18f)
-                .border(
-                    MolaGlass.borderWidth,
-                    AppTheme.overlay.copy(alpha = 0.22f),
-                    RoundedCornerShape(30.dp)
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CalendarIcon(AppTheme.text, Modifier.size(24.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (existing == null) "Schedule Reminder" else "Edit Schedule",
-                        color = AppTheme.text,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = displayMolaName(item.name),
-                        color = AppTheme.secondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(AppTheme.card2.copy(alpha = 0.72f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    CloseIcon(AppTheme.text, Modifier.size(15.dp))
-                }
-            }
-
-            if (protectedReason != null) {
-                Spacer(modifier = Modifier.height(20.dp))
-                Text(
-                    text = protectedReason,
-                    color = AppTheme.text,
-                    fontSize = 15.sp,
-                    lineHeight = 21.sp
-                )
-                Spacer(modifier = Modifier.height(20.dp))
-                ScheduledEditorButton("Close", true) { onDismiss() }
-                return@Column
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-            ScheduledEditorLabel("Message")
-            Box(
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            Column(
                 modifier = Modifier
+                    .widthIn(max = 540.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(AppTheme.card2.copy(alpha = 0.72f))
+                    .heightIn(max = maxHeight * 0.92f)
+                    .liquidGlass(
+                        RoundedCornerShape(28.dp),
+                        useLens = false,
+                        tintAlpha = 0.58f,
+                        blurDp = 18f
+                    )
                     .border(
                         MolaGlass.borderWidth,
-                        AppTheme.overlay.copy(alpha = 0.18f),
-                        RoundedCornerShape(16.dp)
+                        AppTheme.overlay.copy(alpha = 0.22f),
+                        RoundedCornerShape(28.dp)
                     )
-                    .padding(horizontal = 14.dp, vertical = 13.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
             ) {
-                if (message.isEmpty()) {
-                    Text(
-                        text = "What should Mola remind you about?",
-                        color = AppTheme.secondary,
-                        fontSize = 15.sp
-                    )
-                }
-                BasicTextField(
-                    value = message,
-                    onValueChange = { message = it.take(160) },
-                    singleLine = false,
-                    maxLines = 3,
-                    textStyle = TextStyle(color = AppTheme.text, fontSize = 15.sp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-            ScheduledEditorLabel("Date")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ScheduledStepper(
-                    label = "Day",
-                    value = day.toString(),
-                    modifier = Modifier.weight(0.72f),
-                    onMinus = { moveDay(-1) },
-                    onPlus = { moveDay(1) }
-                )
-                ScheduledStepper(
-                    label = "Month",
-                    value = scheduledMonthNames[month],
-                    modifier = Modifier.weight(1.25f),
-                    onMinus = { moveMonth(-1) },
-                    onPlus = { moveMonth(1) }
-                )
-                ScheduledStepper(
-                    label = "Year",
-                    value = year.toString(),
-                    modifier = Modifier.weight(0.9f),
-                    onMinus = { year = (year - 1).coerceAtLeast(1970) },
-                    onPlus = { year = (year + 1).coerceAtMost(2200) }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-            ScheduledEditorLabel("Time")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ScheduledStepper(
-                    label = "Hour",
-                    value = hour.toString().padStart(2, '0'),
-                    modifier = Modifier.weight(1f),
-                    onMinus = { hour = (hour + 23) % 24 },
-                    onPlus = { hour = (hour + 1) % 24 }
-                )
-                ScheduledStepper(
-                    label = "Minute",
-                    value = minute.toString().padStart(2, '0'),
-                    modifier = Modifier.weight(1f),
-                    onMinus = { minute = (minute + 55) % 60 },
-                    onPlus = { minute = (minute + 5) % 60 }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-            ScheduledEditorLabel("Remind me")
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                standardOffsets.chunked(2).forEach { rowOffsets ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier.padding(start = 18.dp, end = 14.dp, top = 16.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AppTheme.card2)
                     ) {
-                        rowOffsets.forEach { (offset, label) ->
+                        ThumbImage(
+                            item = item,
+                            sizePx = 192,
+                            contentDescription = displayMolaName(item.name),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (existing == null) "Schedule Reminder" else "Edit Schedule",
+                            color = AppTheme.text,
+                            fontSize = 19.sp,
+                            lineHeight = 23.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                        Text(
+                            text = displayMolaName(item.name),
+                            color = AppTheme.secondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(AppTheme.card2.copy(alpha = 0.72f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CloseIcon(AppTheme.text, Modifier.size(15.dp))
+                    }
+                }
+
+                if (protectedReason != null) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp)
+                    ) {
+                        Text(
+                            text = protectedReason,
+                            color = AppTheme.text,
+                            fontSize = 14.5.sp,
+                            lineHeight = 20.sp
+                        )
+                    }
+                    Box(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 16.dp)) {
+                        ScheduledEditorButton("Close", true) { onDismiss() }
+                    }
+                    return@Column
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp)
+                ) {
+                    ScheduledEditorLabel("Message")
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(AppTheme.card2.copy(alpha = 0.72f))
+                            .border(
+                                MolaGlass.borderWidth,
+                                AppTheme.overlay.copy(alpha = 0.18f),
+                                RoundedCornerShape(15.dp)
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (message.isEmpty()) {
+                            Text(
+                                text = "What should Mola remind you about?",
+                                color = AppTheme.secondary,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = message,
+                            onValueChange = { message = it.take(160) },
+                            singleLine = true,
+                            maxLines = 1,
+                            textStyle = TextStyle(
+                                color = AppTheme.text,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AppTheme.card2.copy(alpha = 0.48f))
+                            .border(
+                                MolaGlass.borderWidth,
+                                AppTheme.overlay.copy(alpha = 0.14f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .padding(12.dp)
+                    ) {
+                        ScheduledEditorLabel("Date")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ScheduledStepper(
+                                label = "Day",
+                                value = day.toString(),
+                                modifier = Modifier.weight(0.78f),
+                                onMinus = { moveDay(-1) },
+                                onPlus = { moveDay(1) }
+                            )
+                            ScheduledStepper(
+                                label = "Month",
+                                value = scheduledMonthNames[month].take(3),
+                                modifier = Modifier.weight(1.18f),
+                                onMinus = { moveMonth(-1) },
+                                onPlus = { moveMonth(1) }
+                            )
+                            ScheduledStepper(
+                                label = "Year",
+                                value = year.toString(),
+                                modifier = Modifier.weight(1.04f),
+                                onMinus = { year = (year - 1).coerceAtLeast(1970) },
+                                onPlus = { year = (year + 1).coerceAtMost(2200) }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ScheduledEditorLabel("Time")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ScheduledStepper(
+                                label = "Hour",
+                                value = hour.toString().padStart(2, '0'),
+                                modifier = Modifier.weight(1f),
+                                onMinus = { hour = (hour + 23) % 24 },
+                                onPlus = { hour = (hour + 1) % 24 }
+                            )
+                            ScheduledStepper(
+                                label = "Minute",
+                                value = minute.toString().padStart(2, '0'),
+                                modifier = Modifier.weight(1f),
+                                onMinus = { minute = (minute + 55) % 60 },
+                                onPlus = { minute = (minute + 5) % 60 }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    ScheduledEditorLabel("Remind me")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             ScheduledChoiceChip(
-                                label = label,
-                                selected = offset in selectedOffsets,
+                                label = "7 days",
+                                selected = 7L * 24L * 60L in selectedOffsets,
                                 modifier = Modifier.weight(1f)
                             ) {
+                                val offset = 7L * 24L * 60L
+                                selectedOffsets = if (offset in selectedOffsets) {
+                                    selectedOffsets - offset
+                                } else {
+                                    selectedOffsets + offset
+                                }
+                            }
+                            ScheduledChoiceChip(
+                                label = "3 days",
+                                selected = 3L * 24L * 60L in selectedOffsets,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                val offset = 3L * 24L * 60L
+                                selectedOffsets = if (offset in selectedOffsets) {
+                                    selectedOffsets - offset
+                                } else {
+                                    selectedOffsets + offset
+                                }
+                            }
+                            ScheduledChoiceChip(
+                                label = "1 day",
+                                selected = 24L * 60L in selectedOffsets,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                val offset = 24L * 60L
                                 selectedOffsets = if (offset in selectedOffsets) {
                                     selectedOffsets - offset
                                 } else {
@@ -367,189 +452,270 @@ fun ScheduledReminderEditor(
                                 }
                             }
                         }
-                    }
-                }
-                ScheduledChoiceChip(
-                    label = "Custom before",
-                    selected = customEnabled,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    customEnabled = !customEnabled
-                }
-                if (customEnabled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ScheduledStepper(
-                            label = "Amount",
-                            value = customAmount.toString(),
-                            modifier = Modifier.weight(0.9f),
-                            onMinus = { customAmount = (customAmount - 1).coerceAtLeast(1) },
-                            onPlus = { customAmount = (customAmount + 1).coerceAtMost(999) }
-                        )
-                        listOf("Minutes", "Hours", "Days").forEachIndexed { index, label ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             ScheduledChoiceChip(
-                                label = label,
-                                selected = customUnit == index,
+                                label = "On the day",
+                                selected = 0L in selectedOffsets,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                customUnit = index
+                                selectedOffsets = if (0L in selectedOffsets) {
+                                    selectedOffsets - 0L
+                                } else {
+                                    selectedOffsets + 0L
+                                }
+                            }
+                            ScheduledChoiceChip(
+                                label = "Custom",
+                                selected = customEnabled,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                customEnabled = !customEnabled
+                            }
+                        }
+                        if (customEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                ScheduledStepper(
+                                    label = "Amount",
+                                    value = customAmount.toString(),
+                                    modifier = Modifier.weight(1.02f),
+                                    onMinus = {
+                                        customAmount = (customAmount - 1).coerceAtLeast(1)
+                                    },
+                                    onPlus = {
+                                        customAmount = (customAmount + 1).coerceAtMost(999)
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1.98f)) {
+                                    Text(
+                                        text = "Unit",
+                                        color = AppTheme.secondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(AppTheme.card2.copy(alpha = 0.72f))
+                                            .border(
+                                                MolaGlass.borderWidth,
+                                                AppTheme.overlay.copy(alpha = 0.16f),
+                                                RoundedCornerShape(14.dp)
+                                            )
+                                            .padding(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        listOf("Minutes", "Hours", "Days")
+                                            .forEachIndexed { index, label ->
+                                                ScheduledSegment(
+                                                    label = label,
+                                                    selected = customUnit == index,
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    customUnit = index
+                                                }
+                                            }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-            ScheduledEditorLabel("Reminder action")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ScheduledChoiceChip(
-                    label = "Notification only",
-                    selected = action == ScheduledReminderAction.NOTIFICATION,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    action = ScheduledReminderAction.NOTIFICATION
-                }
-                ScheduledChoiceChip(
-                    label = "Notification + ring",
-                    selected = action == ScheduledReminderAction.RING,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    action = ScheduledReminderAction.RING
-                }
-            }
-            Text(
-                text = if (action == ScheduledReminderAction.RING) {
-                    "The reminder rings and vibrates for up to 2 minutes until you open, snooze, or finish it. Android Do Not Disturb and silent settings still apply."
-                } else {
-                    "A normal notification appears with the message and thumbnail."
-                },
-                color = AppTheme.secondary,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Repeat yearly",
-                        color = AppTheme.text,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Move to the same date next year after Done.",
-                        color = AppTheme.secondary,
-                        fontSize = 12.5.sp
-                    )
-                }
-                LiquidSwitch(
-                    checked = repeatYearly,
-                    onCheckedChange = { repeatYearly = it }
-                )
-            }
-
-            val currentError = error
-            if (currentError != null) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = currentError,
-                    color = Color(0xFFFF6B61),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (existing != null) {
-                    Box(
-                        modifier = Modifier
-                            .weight(0.72f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xFFFF6B61).copy(alpha = 0.16f))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onDelete() },
-                        contentAlignment = Alignment.Center
+                    if (selectedOffsets.any {
+                            selectedCalendar().timeInMillis - it * 60_000L <=
+                                System.currentTimeMillis()
+                        }
                     ) {
                         Text(
-                            text = "Delete",
-                            color = Color(0xFFFF6B61),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = "Past reminder times will be skipped.",
+                            color = AppTheme.secondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.padding(top = 7.dp)
                         )
                     }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    ScheduledEditorButton(
-                        label = if (existing == null) "Save Schedule" else "Save Changes",
-                        primary = true
-                    ) {
-                        val eventMillis = selectedCalendar().timeInMillis
-                        val now = System.currentTimeMillis()
-                        val customOffset = if (customEnabled) {
-                            customAmount.toLong() * when (customUnit) {
-                                0 -> 1L
-                                1 -> 60L
-                                else -> 24L * 60L
-                            }
-                        } else {
-                            null
-                        }
-                        val offsets = (selectedOffsets + listOfNotNull(customOffset))
-                            .distinct()
-                            .sortedDescending()
-                        error = when {
-                            eventMillis <= now + 30_000L ->
-                                "Choose a date and time in the future."
-                            offsets.isEmpty() ->
-                                "Choose at least one reminder time."
-                            offsets.any { it > 365L * 24L * 60L } ->
-                                "Custom reminder can be at most 365 days before."
-                            offsets.none { eventMillis - it * 60_000L > now } ->
-                                "Every chosen reminder is already in the past. Choose On the day or a shorter custom reminder."
-                            else -> null
-                        }
-                        if (error == null) {
-                            onSave(
-                                ScheduledReminderDraft(
-                                    message = message,
-                                    eventMillis = eventMillis,
-                                    offsetsMinutes = offsets,
-                                    repeatYearly = repeatYearly,
-                                    action = action
-                                )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    ScheduledEditorLabel("Reminder action")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(AppTheme.card2.copy(alpha = 0.72f))
+                            .border(
+                                MolaGlass.borderWidth,
+                                AppTheme.overlay.copy(alpha = 0.16f),
+                                RoundedCornerShape(50)
                             )
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ScheduledSegment(
+                            label = "Notification only",
+                            selected = action == ScheduledReminderAction.NOTIFICATION,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            action = ScheduledReminderAction.NOTIFICATION
+                        }
+                        ScheduledSegment(
+                            label = "Notification + ring",
+                            selected = action == ScheduledReminderAction.RING,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            action = ScheduledReminderAction.RING
+                        }
+                    }
+                    Text(
+                        text = if (action == ScheduledReminderAction.RING) {
+                            "Rings up to 2 minutes. Do Not Disturb still applies."
+                        } else {
+                            "Normal notification with message and thumbnail."
+                        },
+                        color = AppTheme.secondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(top = 7.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AppTheme.card2.copy(alpha = 0.48f))
+                            .border(
+                                MolaGlass.borderWidth,
+                                AppTheme.overlay.copy(alpha = 0.14f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Repeat yearly",
+                                color = AppTheme.text,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Same date next year after Done.",
+                                color = AppTheme.secondary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        LiquidSwitch(
+                            checked = repeatYearly,
+                            onCheckedChange = { repeatYearly = it }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                Column(
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 16.dp)
+                ) {
+                    val currentError = error
+                    if (currentError != null) {
+                        Text(
+                            text = currentError,
+                            color = Color(0xFFFF6B61),
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 9.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (existing != null) {
+                            Box(
+                                modifier = Modifier
+                                    .width(92.dp)
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFFFF6B61).copy(alpha = 0.16f))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { onDelete() }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Delete",
+                                    color = Color(0xFFFF6B61),
+                                    fontSize = 14.5.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            ScheduledEditorButton(
+                                label = if (existing == null) "Save Schedule" else "Save Changes",
+                                primary = true
+                            ) {
+                                val eventMillis = selectedCalendar().timeInMillis
+                                val now = System.currentTimeMillis()
+                                val customOffset = if (customEnabled) {
+                                    customAmount.toLong() * when (customUnit) {
+                                        0 -> 1L
+                                        1 -> 60L
+                                        else -> 24L * 60L
+                                    }
+                                } else {
+                                    null
+                                }
+                                val offsets = (selectedOffsets + listOfNotNull(customOffset))
+                                    .distinct()
+                                    .sortedDescending()
+                                error = when {
+                                    eventMillis <= now + 30_000L ->
+                                        "Choose a date and time in the future."
+                                    offsets.isEmpty() ->
+                                        "Choose at least one reminder time."
+                                    offsets.any { it > 365L * 24L * 60L } ->
+                                        "Custom reminder can be at most 365 days before."
+                                    offsets.none { eventMillis - it * 60_000L > now } ->
+                                        "Every chosen reminder is already in the past. Choose On the day or a shorter custom reminder."
+                                    else -> null
+                                }
+                                if (error == null) {
+                                    onSave(
+                                        ScheduledReminderDraft(
+                                            message = message,
+                                            eventMillis = eventMillis,
+                                            offsetsMinutes = offsets,
+                                            repeatYearly = repeatYearly,
+                                            action = action
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-            if (selectedOffsets.any {
-                    selectedCalendar().timeInMillis - it * 60_000L <= System.currentTimeMillis()
-                }
-            ) {
-                Text(
-                    text = "Reminder times already in the past will be skipped.",
-                    color = AppTheme.secondary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 10.dp)
-                )
             }
         }
     }
@@ -796,9 +962,10 @@ private fun ScheduledEditorLabel(text: String) {
     Text(
         text = text,
         color = AppTheme.secondary,
-        fontSize = 13.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 16.sp,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(bottom = 8.dp)
+        modifier = Modifier.padding(bottom = 6.dp)
     )
 }
 
@@ -810,45 +977,53 @@ private fun ScheduledStepper(
     onMinus: () -> Unit,
     onPlus: () -> Unit
 ) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(AppTheme.card2.copy(alpha = 0.72f))
-            .border(
-                MolaGlass.borderWidth,
-                AppTheme.overlay.copy(alpha = 0.16f),
-                RoundedCornerShape(16.dp)
-            )
-            .padding(horizontal = 6.dp, vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(text = label, color = AppTheme.secondary, fontSize = 11.sp)
+    val largeFont = LocalDensity.current.fontScale > 1.15f
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = label,
+            color = AppTheme.secondary,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+        )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AppTheme.card2.copy(alpha = 0.72f))
+                .border(
+                    MolaGlass.borderWidth,
+                    AppTheme.overlay.copy(alpha = 0.16f),
+                    RoundedCornerShape(14.dp)
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ScheduledStepButton("−", onMinus)
+            ScheduledStepButton("−", largeFont, onMinus)
             Text(
                 text = value,
                 color = AppTheme.text,
-                fontSize = 14.sp,
+                fontSize = if (largeFont) 13.sp else 14.sp,
+                lineHeight = 17.sp,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).padding(horizontal = 1.dp)
             )
-            ScheduledStepButton("+", onPlus)
+            ScheduledStepButton("+", largeFont, onPlus)
         }
     }
 }
 
 @Composable
-private fun ScheduledStepButton(label: String, onClick: () -> Unit) {
+private fun ScheduledStepButton(label: String, compact: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(AppTheme.card.copy(alpha = 0.82f))
+            .width(if (compact) 24.dp else 28.dp)
+            .heightIn(min = 44.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -858,8 +1033,10 @@ private fun ScheduledStepButton(label: String, onClick: () -> Unit) {
         Text(
             text = label,
             color = AppTheme.text,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold
+            fontSize = 17.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -873,8 +1050,8 @@ private fun ScheduledChoiceChip(
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 42.dp)
-            .alpha(if (selected) 1f else 0.82f)
+            .heightIn(min = 38.dp)
+            .alpha(if (selected) 1f else 0.88f)
             .clip(RoundedCornerShape(50))
             .background(
                 if (selected) Color(0xFF409CFF)
@@ -890,14 +1067,47 @@ private fun ScheduledChoiceChip(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onClick() }
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (selected) Color.White else AppTheme.text,
             fontSize = 13.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 2
+        )
+    }
+}
+
+@Composable
+private fun ScheduledSegment(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Color(0xFF409CFF) else Color.Transparent)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClick() }
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else AppTheme.text,
+            fontSize = 12.5.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
             maxLines = 2
         )
     }
@@ -912,7 +1122,7 @@ private fun ScheduledEditorButton(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 if (primary) Color(0xFF409CFF)
@@ -921,14 +1131,18 @@ private fun ScheduledEditorButton(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
-            ) { onClick() },
+            ) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = if (primary) Color.White else AppTheme.text,
             fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 1
         )
     }
 }
