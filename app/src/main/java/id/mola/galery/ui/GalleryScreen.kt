@@ -1912,7 +1912,11 @@ fun MolaScreen() {
         }
         val todayCalendar = Calendar.getInstance()
         val filtered = sourceItems.filter { item ->
-            (showTrash || if (showHidden) item.uriString in hiddenKeys else item.uriString !in hiddenKeys) &&
+            (showTrash || if (showHidden) {
+                    item.vaultId != null || item.uriString in hiddenKeys
+                } else {
+                    item.uriString !in hiddenKeys
+                }) &&
                 (if (specialFilter?.startsWith("person:") == true) {
                     val groupId = specialFilter?.removePrefix("person:")?.toIntOrNull()
                     item.uriString in (insights.personGroups.firstOrNull { it.id == groupId }?.uris ?: emptySet())
