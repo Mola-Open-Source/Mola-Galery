@@ -3059,7 +3059,18 @@ fun MediaViewer(
         val pinnedEditorItem = editorItem
         if (editorOpen && pinnedEditorItem != null) {
             key(pinnedEditorItem.uri) {
-            PhotoEditor(
+            if (pinnedEditorItem.video) {
+                VideoEditor(
+                    item = pinnedEditorItem,
+                    initialState = editState,
+                    onCancel = { editorOpen = false; backdropGeneration++ },
+                    onDone = { newState ->
+                        editState = newState
+                        editorOpen = false
+                        backdropGeneration++
+                    }
+                )
+            } else PhotoEditor(
                 item = pinnedEditorItem,
                 initialState = editState,
                 onCancel = { editorOpen = false; backdropGeneration++ },
