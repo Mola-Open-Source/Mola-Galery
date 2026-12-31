@@ -1597,62 +1597,6 @@ object MolaVault {
             }
         }
         if (plainRestore) {
-                        if (!saveRescuePreferenceUri(context, entry.kind, restoredUri)) {
-                            return failDecrypt("preference save failed")
-                        }
-                    } else {
-                        removeRescuePreferenceUris(context, listOf(restoredUri))
-                    }
-                    return finishRestoredEntry(context, entry)
-                }
-                if (entryFile(context, id).isFile) {
-                    runCatching {
-                        context.contentResolver.delete(restoredUri, null, null)
-                    }
-                    removeRescuePreferenceUris(context, listOf(restoredUri))
-                    if (!clearRestoredUri(context, id)) {
-                        return failDecrypt("index save failed")
-                    }
-                }
-            } else if (restoredContentProven(context, entry, restoredUri)) {
-                if (plainRestore) {
-                    if (!saveRescuePreferenceUri(context, entry.kind, restoredUri)) {
-                        return failDecrypt("preference save failed")
-                    }
-                } else {
-                    removeRescuePreferenceUris(context, listOf(restoredUri))
-                }
-                return finishRestoredEntry(context, entry)
-            } else {
-                val length = readableMediaLength(context, restoredUri)
-                when {
-                    length == 0L -> {
-                        runCatching {
-                            context.contentResolver.delete(restoredUri, null, null)
-                        }
-                        removeRescuePreferenceUris(context, listOf(restoredUri))
-                        if (!clearRestoredUri(context, id)) {
-                            return failDecrypt("index save failed")
-                        }
-                    }
-                    length != null && length > 0L -> {
-                        return failDecrypt("hash mismatch")
-                    }
-                    else -> {
-                        if (entryFile(context, id).isFile) {
-                            runCatching {
-                                context.contentResolver.delete(restoredUri, null, null)
-                            }
-                        }
-                        removeRescuePreferenceUris(context, listOf(restoredUri))
-                        if (!clearRestoredUri(context, id)) {
-                            return failDecrypt("index save failed")
-                        }
-                    }
-                }
-            }
-        }
-        if (plainRestore) {
             val plainMatch = rescuePlainItems(context, entry.kind)
                 .filter {
                     it.sizeBytes == entry.sizeBytes &&
