@@ -729,11 +729,15 @@ fun VideoEditor(
     ) {
         val compactHeight = maxHeight < 560.dp
         Column(Modifier.fillMaxSize()) {
-        Row(
+        Box(
             modifier = Modifier.fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = if (compactHeight) 4.dp else 9.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(if (compactHeight) 46.dp else 56.dp)
+                .padding(horizontal = 14.dp)
         ) {
+            Row(
+                modifier = Modifier.align(Alignment.CenterStart),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             VideoEditorIconButton({ CloseIcon(Color.White, Modifier.size(19.dp)) }) {
                 if (progress != null) workJob?.cancel() else onCancel()
             }
@@ -765,8 +769,9 @@ fun VideoEditor(
                     glass = false
                 ) { if (future.isNotEmpty()) redo() }
             }
+            }
             Box(
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                modifier = Modifier.align(Alignment.Center).widthIn(max = 150.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val currentMessage = message
@@ -780,7 +785,7 @@ fun VideoEditor(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .widthIn(max = 260.dp)
+                            .widthIn(max = 150.dp)
                             .videoGlass(RoundedCornerShape(50), tintAlpha = 0.18f)
                             .padding(horizontal = 11.dp, vertical = 6.dp)
                     )
@@ -792,6 +797,7 @@ fun VideoEditor(
                             fontSize = 15.sp,
                             lineHeight = 17.sp,
                             fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
                             maxLines = 1
                         )
                         Text(
@@ -799,6 +805,7 @@ fun VideoEditor(
                             color = VideoSecondary,
                             fontSize = 11.sp,
                             lineHeight = 13.sp,
+                            textAlign = TextAlign.Center,
                             maxLines = 1
                         )
                     }
@@ -806,6 +813,7 @@ fun VideoEditor(
             }
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterEnd)
                     .heightIn(min = 38.dp)
                     .videoGlass(
                         RoundedCornerShape(50),
@@ -834,7 +842,9 @@ fun VideoEditor(
         }
 
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier.fillMaxWidth()
+                .weight(1f)
+                .heightIn(min = if (compactHeight) 96.dp else 180.dp)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1062,7 +1072,7 @@ fun VideoEditor(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .padding(12.dp)
-                                .widthIn(max = 190.dp)
+                                .widthIn(max = 132.dp)
                                 .videoGlass(RoundedCornerShape(50), tintAlpha = 0.20f)
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         )
@@ -1377,13 +1387,18 @@ private fun TimelineView(
     val latestScale by rememberUpdatedState(scale)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val clipHeight = if (compact) 44.dp else 56.dp
+    val rulerHeight = if (compact) 16.dp else 18.dp
+    val timelineHeight = rulerHeight + clipHeight + 16.dp +
+        (if (project.texts.isNotEmpty()) 32.dp else 0.dp) +
+        (if (project.music != null) 36.dp else 0.dp)
+    val startInsetPx = with(density) { 24.dp.toPx() }
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     val contentWidthDp = with(density) {
-        (project.durationMs * scale + 96f).toDp()
+        (project.durationMs * scale + startInsetPx * 2f).toDp()
     }
     LaunchedEffect(timelineMs, scale, viewportWidthPx) {
         if (viewportWidthPx > 0) {
-            val playheadPx = 48f + timelineMs * scale
+            val playheadPx = startInsetPx + timelineMs * scale
             val left = scrollState.value.toFloat()
             val right = left + viewportWidthPx
             if (playheadPx < left + 40f || playheadPx > right - 40f) {
@@ -1396,6 +1411,7 @@ private fun TimelineView(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .height(timelineHeight + 6.dp)
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .videoGlass(RoundedCornerShape(22.dp), tintAlpha = 0.12f, useLens = false)
             .clip(RoundedCornerShape(22.dp))
@@ -1407,7 +1423,7 @@ private fun TimelineView(
             .horizontalScroll(scrollState)
             .padding(vertical = 8.dp)
     ) {
-        Box(modifier = Modifier.width(contentWidthDp).height(if (compact) 14.dp else 16.dp)) {
+        Box(modifier = Modifier.width(contentWidthDp).height(rulerHeight)) {
             val tickMs = when {
                 scale < 0.025f -> 10000L
                 scale < 0.06f -> 5000L
@@ -1416,7 +1432,7 @@ private fun TimelineView(
             }
             var tick = 0L
             while (tick <= project.durationMs) {
-                val xDp = with(density) { (48f + tick * scale).toDp() }
+                val xDp = with(density) { (startInsetPx + tick * scale).toDp() }
                 Box(
                     modifier = Modifier
                         .offset(x = xDp)
@@ -1439,14 +1455,14 @@ private fun TimelineView(
                     .fillMaxSize()
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
-                            latestOnSeek(((offset.x - 48f) / latestScale).roundToLong())
+                            latestOnSeek(((offset.x - startInsetPx) / latestScale).roundToLong())
                         }
                     }
             )
         }
         Box(modifier = Modifier.width(contentWidthDp)) {
             Row(
-                modifier = Modifier.padding(start = 16.dp)
+                modifier = Modifier.padding(start = 24.dp)
             ) {
                 project.clips.forEach { clip ->
                     val clipWidthDp = with(density) {
@@ -1502,23 +1518,6 @@ private fun TimelineView(
                             Modifier.fillMaxSize()
                                 .background(Color.Black.copy(alpha = if (selected) 0.02f else 0.20f))
                         )
-                        if (clipWidthDp > 92.dp) {
-                            Text(
-                                clip.name,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(start = 20.dp, top = 5.dp, end = 20.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color.Black.copy(alpha = 0.38f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
                         if (clipWidthDp > 64.dp) {
                             Text(
                                 formatTimelineTime(clip.timelineDurationMs),
@@ -1579,7 +1578,7 @@ private fun TimelineView(
                     }
                 }
             }
-            val playheadDp = with(density) { (48f + timelineMs * scale).toDp() }
+            val playheadDp = with(density) { (startInsetPx + timelineMs * scale).toDp() }
             Box(
                 modifier = Modifier
                     .offset(x = playheadDp - 1.dp)
@@ -1590,7 +1589,7 @@ private fun TimelineView(
             )
             Box(
                 modifier = Modifier
-                    .offset(x = playheadDp - 7.dp, y = (-5).dp)
+                    .offset(x = playheadDp - 8.dp, y = (-4).dp)
                     .size(width = 16.dp, height = 18.dp)
                     .shadow(5.dp, RoundedCornerShape(6.dp), clip = false)
                     .clip(RoundedCornerShape(6.dp))
@@ -1617,7 +1616,7 @@ private fun TimelineView(
                 modifier = Modifier.width(contentWidthDp).height(32.dp).padding(top = 6.dp)
             ) {
                 project.texts.forEach { overlay ->
-                    val leftDp = with(density) { (48f + overlay.startMs * scale).toDp() }
+                    val leftDp = with(density) { (startInsetPx + overlay.startMs * scale).toDp() }
                     val widthDp = with(density) {
                         max(44f, (overlay.endMs - overlay.startMs) * scale).toDp()
                     }
@@ -1659,7 +1658,7 @@ private fun TimelineView(
             Box(
                 modifier = Modifier.width(contentWidthDp).height(36.dp).padding(top = 6.dp)
             ) {
-                val leftDp = with(density) { (48f + music.startOffsetMs * scale).toDp() }
+                val leftDp = with(density) { (startInsetPx + music.startOffsetMs * scale).toDp() }
                 val widthDp = with(density) {
                     max(60f, music.timelineDurationMs * scale).toDp()
                 }
