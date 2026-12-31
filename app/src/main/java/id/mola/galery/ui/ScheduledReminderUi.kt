@@ -551,7 +551,7 @@ fun ReminderConfigurationSettings() {
             if (maxWidth < 300.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ScheduledStepper(
-                        label = "Amount",
+                        label = "",
                         value = defaults.customAmount.toString(),
                         modifier = Modifier.fillMaxWidth(),
                         compact = true,
@@ -572,7 +572,7 @@ fun ReminderConfigurationSettings() {
                     verticalAlignment = Alignment.Top
                 ) {
                     ScheduledStepper(
-                        label = "Amount",
+                        label = "",
                         value = defaults.customAmount.toString(),
                         modifier = Modifier.weight(0.92f),
                         compact = true,
@@ -588,14 +588,14 @@ fun ReminderConfigurationSettings() {
                 }
             }
         }
-        Text(
-            text = "Time before the scheduled date.",
-            color = AppTheme.secondary,
-            fontSize = 11.5.sp,
-            lineHeight = 14.sp,
-            modifier = Modifier.padding(start = 2.dp, top = 8.dp)
-        )
     }
+    Text(
+        text = "Time before the scheduled date.",
+        color = AppTheme.secondary,
+        fontSize = 11.5.sp,
+        lineHeight = 14.sp,
+        modifier = Modifier.padding(start = 14.dp, top = 6.dp)
+    )
     Spacer(modifier = Modifier.height(12.dp))
     Column(
         modifier = Modifier
@@ -651,39 +651,26 @@ private fun ReminderUnitSelector(
     modifier: Modifier,
     onSelect: (Int) -> Unit
 ) {
-    Column(modifier = modifier) {
-        Text(
-            text = "Unit",
-            color = AppTheme.secondary,
-            fontSize = 10.5.sp,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 38.dp)
-                .clip(RoundedCornerShape(50))
-                .background(AppTheme.card2.copy(alpha = 0.72f))
-                .border(
-                    MolaGlass.borderWidth,
-                    AppTheme.overlay.copy(alpha = 0.16f),
-                    RoundedCornerShape(50)
-                )
-                .padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf("Minutes", "Hours", "Days").forEachIndexed { index, label ->
-                ScheduledSegment(
-                    label = label,
-                    selected = selectedUnit == index,
-                    modifier = Modifier.weight(1f),
-                    compact = true
-                ) { onSelect(index) }
-            }
+    Row(
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(50))
+            .background(AppTheme.card2.copy(alpha = 0.72f))
+            .border(
+                MolaGlass.borderWidth,
+                AppTheme.overlay.copy(alpha = 0.16f),
+                RoundedCornerShape(50)
+            )
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        listOf("Minutes", "Hours", "Days").forEachIndexed { index, label ->
+            ScheduledSegment(
+                label = label,
+                selected = selectedUnit == index,
+                modifier = Modifier.weight(1f),
+                compact = true
+            ) { onSelect(index) }
         }
     }
 }
@@ -949,7 +936,7 @@ private fun ScheduledStepper(
     val controlHeight = if (compact) 38.dp else 44.dp
     val cornerRadius = if (compact) 50.dp else 14.dp
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
+        if (label.isNotEmpty()) Text(
             text = label,
             color = AppTheme.secondary,
             fontSize = if (compact) 10.5.sp else 11.sp,
