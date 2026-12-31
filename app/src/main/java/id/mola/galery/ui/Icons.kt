@@ -480,62 +480,31 @@ private fun DrawScope.drawCollectionsIcon(color: Color) {
 fun LivePhotoIcon(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
-        val strokeWidth = size.minDimension * 0.09f
-        drawCircle(color, size.minDimension * 0.13f, center)
+        val unit = size.minDimension
+        val strokeWidth = unit * 0.065f
         drawCircle(
-            color,
-            size.minDimension * 0.29f,
-            center,
+            color = color,
+            radius = unit * 0.135f,
+            center = center,
             style = Stroke(width = strokeWidth)
         )
-        drawArc(
+        drawCircle(
             color = color,
-            startAngle = -55f,
-            sweepAngle = 72f,
-            useCenter = false,
-            topLeft = Offset(
-                center.x - size.minDimension * 0.44f,
-                center.y - size.minDimension * 0.44f
-            ),
-            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+            radius = unit * 0.30f,
+            center = center,
+            style = Stroke(width = strokeWidth)
         )
-        drawArc(
-            color = color,
-            startAngle = 35f,
-            sweepAngle = 72f,
-            useCenter = false,
-            topLeft = Offset(
-                center.x - size.minDimension * 0.44f,
-                center.y - size.minDimension * 0.44f
-            ),
-            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-        )
-        drawArc(
-            color = color,
-            startAngle = 125f,
-            sweepAngle = 72f,
-            useCenter = false,
-            topLeft = Offset(
-                center.x - size.minDimension * 0.44f,
-                center.y - size.minDimension * 0.44f
-            ),
-            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-        )
-        drawArc(
-            color = color,
-            startAngle = 215f,
-            sweepAngle = 72f,
-            useCenter = false,
-            topLeft = Offset(
-                center.x - size.minDimension * 0.44f,
-                center.y - size.minDimension * 0.44f
-            ),
-            size = Size(size.minDimension * 0.88f, size.minDimension * 0.88f),
-            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-        )
+        repeat(28) { index ->
+            drawArc(
+                color = color,
+                startAngle = index * (360f / 28f) - 3.5f,
+                sweepAngle = 7f,
+                useCenter = false,
+                topLeft = Offset(center.x - unit * 0.44f, center.y - unit * 0.44f),
+                size = Size(unit * 0.88f, unit * 0.88f),
+                style = Stroke(width = unit * 0.055f, cap = StrokeCap.Round)
+            )
+        }
     }
 }
 
