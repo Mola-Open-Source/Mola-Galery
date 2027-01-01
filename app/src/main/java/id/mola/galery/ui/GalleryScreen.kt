@@ -5095,6 +5095,7 @@ fun MolaScreen() {
                         }
                         val index = scheduledReminders.indexOfFirst { it.id == schedule.id }
                         if (index >= 0) {
+                            scheduledListOpen = false
                             openedItems = scheduledItems
                             openedIndex = index
                         }
