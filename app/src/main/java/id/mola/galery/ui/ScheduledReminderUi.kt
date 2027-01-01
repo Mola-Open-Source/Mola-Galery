@@ -803,8 +803,8 @@ fun ScheduledReminderList(
             StackedGlassPopup(
                 visible = menuSchedule != null,
                 anchor = menuAnchor,
-                widthDp = 240,
-                estimatedHeightDp = 161,
+                widthDp = 176,
+                estimatedHeightDp = 150,
                 horizontalInsetDp = 0,
                 verticalInsetDp = 6,
                 onDismiss = { menuSchedule = null },
@@ -814,31 +814,31 @@ fun ScheduledReminderList(
                 if (selected != null) {
                     Column(
                         modifier = Modifier
-                            .width(240.dp)
-                            .liquidGlass(RoundedCornerShape(28.dp), useLens = false)
+                            .width(176.dp)
+                            .liquidGlass(RoundedCornerShape(24.dp), useLens = false)
                             .border(
                                 MolaGlass.borderWidth,
                                 AppTheme.overlay.copy(alpha = 0.22f),
-                                RoundedCornerShape(28.dp)
+                                RoundedCornerShape(24.dp)
                             )
-                            .padding(10.dp)
+                            .padding(8.dp)
                     ) {
                         ScheduledMenuRow("Edit", icon = {
-                            PencilIcon(AppTheme.text, Modifier.size(19.dp))
+                            PencilIcon(AppTheme.text, Modifier.size(18.dp))
                         }) {
                             menuSchedule = null
                             onEdit(selected)
                         }
                         ContextMenuDivider()
                         ScheduledMenuRow("Done", icon = {
-                            CheckIcon(AppTheme.text, Modifier.size(19.dp))
+                            CheckIcon(AppTheme.text, Modifier.size(18.dp))
                         }) {
                             menuSchedule = null
                             onDone(selected)
                         }
                         ContextMenuDivider()
                         ScheduledMenuRow("Delete", danger = true, icon = {
-                            TrashIcon(Color(0xFFFF6B61), Modifier.size(19.dp))
+                            TrashIcon(Color(0xFFFF6B61), Modifier.size(18.dp))
                         }) {
                             menuSchedule = null
                             onDelete(selected)
@@ -860,19 +860,19 @@ private fun ScheduledMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(47.dp)
-            .clip(RoundedCornerShape(15.dp))
+            .height(44.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onClick() }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             color = if (danger) Color(0xFFFF6B61) else AppTheme.text,
-            fontSize = 16.sp,
+            fontSize = 15.sp,
             modifier = Modifier.weight(1f)
         )
         icon()
