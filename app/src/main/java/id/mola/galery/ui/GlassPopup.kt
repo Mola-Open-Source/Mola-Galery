@@ -119,6 +119,7 @@ fun BoxScope.StackedGlassPopup(
     horizontalInsetDp: Int,
     verticalInsetDp: Int,
     onDismiss: () -> Unit,
+    placeAtAnchor: Boolean = false,
     content: @Composable (Float) -> Unit
 ) {
     var lastAnchor by remember { mutableStateOf<IntRect?>(null) }
@@ -136,12 +137,25 @@ fun BoxScope.StackedGlassPopup(
         with(density) { estimatedHeightDp.dp.roundToPx() }
     }
     val target = lastAnchor
-    val rawX = if (target != null) {
+    val rawX = if (target != null && placeAtAnchor) {
+        if ((target.left + target.right) / 2 < screenWidthPx / 2) {
+            target.left
+        } else {
+            target.right - widthPx
+        }
+    } else if (target != null) {
         target.right + with(density) { horizontalInsetDp.dp.roundToPx() } - widthPx
     } else {
         screenWidthPx - widthPx - marginPx
     }
-    val rawY = if (target != null) {
+    val rawY = if (target != null && placeAtAnchor) {
+        val gapPx = with(density) { verticalInsetDp.dp.roundToPx() }
+        if (target.bottom + gapPx + heightPx <= screenHeightPx - marginPx) {
+            target.bottom + gapPx
+        } else {
+            target.top - gapPx - heightPx
+        }
+    } else if (target != null) {
         target.top - with(density) { verticalInsetDp.dp.roundToPx() }
     } else {
         marginPx * 4
@@ -156,8 +170,10 @@ fun BoxScope.StackedGlassPopup(
     )
     val origin = if (target != null && heightPx > 0) {
         TransformOrigin(
-            ((target.left + target.right) / 2f - popupX) / widthPx.toFloat(),
-            ((target.top + target.bottom) / 2f - popupY) / heightPx.toFloat()
+            (((target.left + target.right) / 2f - popupX) / widthPx.toFloat())
+                .coerceIn(0f, 1f),
+            (((target.top + target.bottom) / 2f - popupY) / heightPx.toFloat())
+                .coerceIn(0f, 1f)
         )
     } else {
         TransformOrigin(0.92f, 0.03f)
