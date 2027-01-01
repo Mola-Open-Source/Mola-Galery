@@ -209,6 +209,7 @@ import id.mola.galery.data.prepareShareUris
 import id.mola.galery.data.prefetchThumbnails
 import id.mola.galery.data.ViewerImageCache
 import id.mola.galery.data.loadTrash
+import id.mola.galery.data.loadHiddenPlainItems
 import id.mola.galery.data.MolaCode
 import id.mola.galery.data.MolaCodeSession
 import id.mola.galery.data.MolaVault
@@ -803,6 +804,9 @@ fun MolaScreen() {
     val vaultUnlockGeneration by MolaCodeSession.unlockGeneration.collectAsState()
     var vaultHiddenItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var vaultTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var plainHiddenItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var plainHiddenLoaded by remember { mutableStateOf(false) }
+    var privateRefreshToken by remember { mutableIntStateOf(0) }
     var codePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var pendingVaultIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingSystemTrashUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
@@ -864,8 +868,26 @@ fun MolaScreen() {
         refreshJob?.cancel()
         refreshJob = refreshScope.launch {
             delay(500)
+            privateRefreshToken++
             reloadToken++
         }
+    }
+    fun refreshPrivateAreas() {
+        privateRefreshToken++
+        reloadToken++
+    }
+    fun removePrivateItems(items: Collection<MediaItem>) {
+        if (items.isEmpty()) return
+        val uris = items.map { it.uriString }.toSet()
+        val vaultIds = items.mapNotNull { it.vaultId }.toSet()
+        fun List<MediaItem>.withoutRemoved(): List<MediaItem> = filterNot {
+            it.uriString in uris || (it.vaultId != null && it.vaultId in vaultIds)
+        }
+        vaultHiddenItems = vaultHiddenItems.withoutRemoved()
+        plainHiddenItems = plainHiddenItems.withoutRemoved()
+        vaultTrashItems = vaultTrashItems.withoutRemoved()
+        trashItems = trashItems.withoutRemoved()
+        selectedUris = selectedUris.filterNot { it.toString() in uris }.toSet()
     }
     fun collectionRemoveLabel(): String? = when {
         showDuplicates -> "Remove from Duplicates"
@@ -1010,7 +1032,7 @@ fun MolaScreen() {
                     }
                 }
             }
-            reloadToken++
+            refreshPrivateAreas()
             if (!pendingDone) {
                 pendingConfirm = GlassConfirm(
                     title = "Action Not Finished",
@@ -1033,21 +1055,30 @@ fun MolaScreen() {
             ) {
                 selectMode = false
                 selectedUris = emptySet()
-                reloadToken++
+                refreshPrivateAreas()
             }
         }
     }
     fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
         val specific = specificMediaStoreUris(remaining)
-        val unresolved = remaining.filterNot { it in specific }
+        val unresolved = remaining.filterNot {
+            it in specific || MolaVault.isPlaceholderUri(it)
+        }
         if (unresolved.isNotEmpty()) {
             pendingConfirm = GlassConfirm(
                 title = "Action Not Finished",
-                message = "Some items could not be changed. They were kept safe.",
+                message = "Some items could not be changed.",
                 confirmLabel = "OK",
                 destructive = false
             ) {}
-            if (specific.isEmpty()) return
+            if (specific.isEmpty()) {
+                refreshPrivateAreas()
+                return
+            }
+        }
+        if (specific.isEmpty()) {
+            refreshPrivateAreas()
+            return
         }
         if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) {
             if (specific.isNotEmpty()) {
@@ -1167,7 +1198,8 @@ fun MolaScreen() {
                 if (renamed) {
                     hiddenUris = hiddenUris - item.uri
                     saveHiddenPrefs()
-                    reloadToken++
+                    removePrivateItems(listOf(item))
+                    refreshPrivateAreas()
                     onDone()
                 } else {
                     pendingConfirm = GlassConfirm(
@@ -1180,7 +1212,7 @@ fun MolaScreen() {
             } else {
                 val renamed = withContext(Dispatchers.IO) { hideMedia(context, item) }
                 if (renamed) {
-                    reloadToken++
+                    refreshPrivateAreas()
                     onDone()
                 } else if (MolaCode.encryptionEnabled(context)) {
                     val pending = withContext(Dispatchers.IO) {
@@ -1292,13 +1324,14 @@ fun MolaScreen() {
                 }
             }
             bulkProgress = null
+            if (!hide) removePrivateItems(items.filterNot { it in failed })
             if (failed.isEmpty() && lockedItems.isEmpty()) {
                 selectMode = false
                 selectedUris = emptySet()
             } else {
                 selectedUris = (failed.map { it.uri } + lockedItems.map { it.uri }).toSet()
             }
-            reloadToken++
+            refreshPrivateAreas()
         }
     }
     fun duplicateSelected(items: List<MediaItem>) {
@@ -1357,7 +1390,7 @@ fun MolaScreen() {
                     destructive = false
                 ) {}
             }
-            reloadToken++
+            refreshPrivateAreas()
         }
     }
     fun deleteItemsWithCode(
@@ -1390,14 +1423,15 @@ fun MolaScreen() {
                 if (permanent) deleteMediaDirectly(context, items)
                 else moveToMolaTrash(context, items)
             }
+            removePrivateItems(items.filterNot { it.uri in remaining })
             if (remaining.isEmpty() && lockedItems.isEmpty()) {
                 onDone()
-                reloadToken++
+                refreshPrivateAreas()
             } else if (remaining.isNotEmpty()) {
                 launchSystemDelete(remaining, permanent)
-                reloadToken++
+                refreshPrivateAreas()
             } else {
-                reloadToken++
+                refreshPrivateAreas()
             }
         }
     }
@@ -1419,9 +1453,10 @@ fun MolaScreen() {
             val remaining = withContext(Dispatchers.IO) {
                 restoreFromMolaTrash(context, items)
             }
+            removePrivateItems(items.filterNot { it.uri in remaining })
             if (remaining.isEmpty() && lockedItems.isEmpty()) {
                 onDone()
-                reloadToken++
+                refreshPrivateAreas()
             } else if (remaining.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
                 val specific = specificMediaStoreUris(remaining)
                 val request = if (specific.isEmpty()) null else runCatching {
@@ -1438,7 +1473,7 @@ fun MolaScreen() {
                         confirmLabel = "OK",
                         destructive = false
                     ) {}
-                    reloadToken++
+                    refreshPrivateAreas()
                 }
             } else if (remaining.isNotEmpty()) {
                 pendingConfirm = GlassConfirm(
@@ -1447,9 +1482,9 @@ fun MolaScreen() {
                     confirmLabel = "OK",
                     destructive = false
                 ) {}
-                reloadToken++
+                refreshPrivateAreas()
             } else {
-                reloadToken++
+                refreshPrivateAreas()
             }
         }
     }
@@ -1523,7 +1558,7 @@ fun MolaScreen() {
     LaunchedEffect(favorites) {
         preferences.edit().putStringSet("favorites", favorites.map { it.toString() }.toSet()).apply()
     }
-    LaunchedEffect(showTrash, reloadToken, vaultUnlockGeneration) {
+    LaunchedEffect(showTrash, reloadToken, privateRefreshToken, vaultUnlockGeneration) {
         if (showTrash) {
             val loaded = withContext(Dispatchers.IO) { loadTrash(context) }
             val vaultLoaded = withContext(Dispatchers.IO) {
@@ -1535,12 +1570,19 @@ fun MolaScreen() {
             if (merged != trashItems) trashItems = merged
         }
     }
-    LaunchedEffect(showHidden, reloadToken, vaultUnlockGeneration) {
+    LaunchedEffect(showHidden, reloadToken, privateRefreshToken, vaultUnlockGeneration) {
         if (showHidden) {
             val vaultLoaded = withContext(Dispatchers.IO) {
                 MolaVault.materializeItems(context, "hidden")
             }
             if (vaultLoaded != vaultHiddenItems) vaultHiddenItems = vaultLoaded
+            val plainLoaded = withContext(Dispatchers.IO) {
+                loadHiddenPlainItems(context)
+            }
+            if (plainLoaded != null) {
+                if (plainLoaded != plainHiddenItems) plainHiddenItems = plainLoaded
+                plainHiddenLoaded = true
+            }
         }
     }
     val initialAutoLockGeneration = remember {
@@ -1566,6 +1608,9 @@ fun MolaScreen() {
                 showSelectedOpen = false
                 vaultHiddenItems = emptyList()
                 vaultTrashItems = emptyList()
+                plainHiddenItems = emptyList()
+                plainHiddenLoaded = false
+                trashItems = emptyList()
             }
         }
     }
@@ -1577,6 +1622,9 @@ fun MolaScreen() {
             wasVaultAreaOpen = false
             vaultHiddenItems = emptyList()
             vaultTrashItems = emptyList()
+            plainHiddenItems = emptyList()
+            plainHiddenLoaded = false
+            trashItems = emptyList()
             MolaCodeSession.lock()
             withContext(Dispatchers.IO) { MolaVault.clearDecryptedCache(context) }
         }
@@ -1878,7 +1926,7 @@ fun MolaScreen() {
         if (specialFilter == "map") insights.locations else null,
         if (specialFilter?.startsWith("person:") == true) insights.personGroups else null,
         memoryUris, featuredRanked, wallpaperRanked, duplicateRanked, tripItems,
-        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, hideLowQualityMedia, lowQualityUris, searchIndex, vaultHiddenItems
+        cachedOcrTexts, cachedPlaceNames, hideDamagedFiles, damagedUris, hideDuplicateFiles, duplicateExtras, hideLowQualityMedia, lowQualityUris, searchIndex, vaultHiddenItems, plainHiddenItems, plainHiddenLoaded
     ) {
         if (insights.scanning && specialFilter != null) delay(600)
         visibleItems = withContext(Dispatchers.Default) {
@@ -1889,7 +1937,11 @@ fun MolaScreen() {
         val sourceItems = when {
             showTrash -> trashItems
             showHidden -> distinctMolaPlainItems(
-                vaultHiddenItems + allItems.filter { it.uriString in hiddenKeys },
+                vaultHiddenItems + if (plainHiddenLoaded) {
+                    plainHiddenItems
+                } else {
+                    allItems.filter { it.uriString in hiddenKeys }
+                },
                 includeNormal = true
             )
             else -> allItems
@@ -1985,10 +2037,11 @@ fun MolaScreen() {
     }
 
     LaunchedEffect(visibleItems, selectMode) {
-        if (selectMode && visibleItems.isNotEmpty()) {
+        if (selectMode) {
             val visibleUris = visibleItems.map { it.uri }.toSet()
             val kept = selectedUris.intersect(visibleUris)
             if (kept != selectedUris) selectedUris = kept
+            if (visibleItems.isEmpty()) selectMode = false
         }
     }
     val libraryDateGrouping = (dateFilter == 2 || dateFilter == 3) &&
@@ -2726,7 +2779,7 @@ fun MolaScreen() {
                                                         "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; ratingFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                         "Recently Deleted" -> { showTrash = true; showHidden = false; showDuplicates = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; ratingFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
                                                     }
-                                                    reloadToken++
+                                                    refreshPrivateAreas()
                                                 }
                                             } else when (utilityName) {
                                                 "Hidden" -> { showHidden = true; showDuplicates = false; showTrash = false; specialFilter = null; selectedAlbum = null; filter = 0; mediaTypeFilter = 0; ratingFilter = 0; dateFilter = 0; searchMode = false; searchQuery = ""; selectMode = false; selectedUris = emptySet(); collectionsDetail = true }
@@ -2825,7 +2878,7 @@ fun MolaScreen() {
                     onMediaChanged = {
                         hiddenUris = preferences.getStringSet("hidden", emptySet())!!
                             .map { canonicalMediaUri(it) }.toSet()
-                        reloadToken++
+                        refreshPrivateAreas()
                     }
                 )
             }
@@ -5075,10 +5128,12 @@ fun MolaScreen() {
                         scheduledUris = scheduledUriSet,
                         onScheduleReminder = { item -> scheduleEditorItem = item },
                         onToggleHidden = { item, onDone -> toggleHide(item, onDone) },
+                        onMediaChanged = { refreshPrivateAreas() },
                         inTrash = showTrash,
                         onBack = {
                             openedIndex = null
                             openedItems = emptyList()
+                            if (showHidden || showTrash) refreshPrivateAreas()
                         }
                     )
                 }

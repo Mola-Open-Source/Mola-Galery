@@ -272,6 +272,7 @@ fun MediaViewer(
     scheduledUris: Set<String> = emptySet(),
     onScheduleReminder: (MediaItem) -> Unit = {},
     onToggleHidden: (MediaItem, () -> Unit) -> Unit,
+    onMediaChanged: () -> Unit = {},
     inTrash: Boolean = false,
     onBack: () -> Unit
 ) {
@@ -748,6 +749,7 @@ fun MediaViewer(
             )
         )
         onMediaInfoMetadataChanged()
+        onMediaChanged()
     }
     fun resolveInfoLocation(rawText: String) {
         val text = rawText.trim()
@@ -1040,6 +1042,7 @@ fun MediaViewer(
                     }
                 }
                 if (done && result.resultCode == Activity.RESULT_OK) {
+                    onMediaChanged()
                     onBack()
                 } else if (!done) {
                     pendingConfirm = GlassConfirm(
@@ -1051,15 +1054,30 @@ fun MediaViewer(
                 }
             }
         } else if (result.resultCode == Activity.RESULT_OK) {
+            onMediaChanged()
             onBack()
         }
     }
     fun launchSystemDelete(remaining: List<Uri>, permanent: Boolean) {
         val specific = specificMediaStoreUris(remaining)
-        if (specific.isEmpty() || Build.VERSION.SDK_INT < 30) {
+        if (specific.isEmpty()) {
+            onMediaChanged()
+            if (remaining.all { MolaVault.isPlaceholderUri(it) }) {
+                onBack()
+            } else {
+                pendingConfirm = GlassConfirm(
+                    title = "Action Not Finished",
+                    message = "This item could not be changed.",
+                    confirmLabel = "OK",
+                    destructive = false
+                ) {}
+            }
+            return
+        }
+        if (Build.VERSION.SDK_INT < 30) {
             pendingConfirm = GlassConfirm(
                 title = "Action Not Finished",
-                message = "This item could not be changed. It was kept safe.",
+                message = "This item could not be changed.",
                 confirmLabel = "OK",
                 destructive = false
             ) {}
@@ -1118,8 +1136,10 @@ fun MediaViewer(
                 if (permanent) deleteMediaDirectly(context, listOf(item))
                 else moveToMolaTrash(context, listOf(item))
             }
-            if (remaining.isEmpty()) onBack()
-            else launchSystemDelete(remaining, permanent)
+            if (remaining.isEmpty()) {
+                onMediaChanged()
+                onBack()
+            } else launchSystemDelete(remaining, permanent)
         }
     }
     fun restoreWithCode(item: MediaItem) {
@@ -1136,6 +1156,7 @@ fun MediaViewer(
                 restoreFromMolaTrash(context, listOf(item))
             }
             if (remaining.isEmpty()) {
+                onMediaChanged()
                 onBack()
             } else if (Build.VERSION.SDK_INT >= 30) {
                 val specific = specificMediaStoreUris(remaining)
@@ -2468,6 +2489,7 @@ fun MediaViewer(
                                                             true
                                                         }.getOrDefault(false)
                                                     }
+                                                    if (done) onMediaChanged()
                                                     if (!done) {
                                                         pendingConfirm = GlassConfirm(
                                                             title = "Could Not Duplicate",
@@ -3310,6 +3332,7 @@ fun MediaViewer(
                         backdropGeneration++
                     },
                     onSaved = { count ->
+                        onMediaChanged()
                         saveFrameItem = null
                         saveFrameLiveInfo = null
                         backdropGeneration++
@@ -3330,6 +3353,7 @@ fun MediaViewer(
                 initialState = editState,
                 onCancel = { editorOpen = false; backdropGeneration++ },
                 onDone = { newState ->
+                    onMediaChanged()
                     editState = newState
                     editorOpen = false
                     backdropGeneration++

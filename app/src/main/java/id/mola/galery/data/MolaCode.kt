@@ -1397,7 +1397,7 @@ object MolaVault {
             runCatching {
                 val entries = loadEntriesStrict(context) ?: return false
                 val entry = entries.firstOrNull { it.id == id }
-                    ?: return false
+                    ?: return !entryFile(context, id).isFile
                 if (entry.kind == "trash") {
                     return entry.restoredUri.isBlank() &&
                         entryFile(context, id).isFile
@@ -1423,8 +1423,10 @@ object MolaVault {
 
     fun restoreTrashEntry(context: Context, id: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
-        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
-            ?: return false
+        val entries = loadEntriesStrict(context) ?: return false
+        val entry = entries.firstOrNull { it.id == id }
+            ?: return !entryFile(context, id).isFile
+        if (entry.kind == "hidden") return entryFile(context, id).isFile
         if (entry.kind != "trash") return false
         if (entry.restoreKind != "hidden") {
             return restoreEntryAs(context, id, entry.name)
@@ -1433,7 +1435,8 @@ object MolaVault {
             runCatching {
                 val entries = loadEntriesStrict(context) ?: return false
                 val current = entries.firstOrNull { it.id == id }
-                    ?: return false
+                    ?: return !entryFile(context, id).isFile
+                if (current.kind == "hidden") return entryFile(context, id).isFile
                 if (current.kind != "trash" || current.restoreKind != "hidden" ||
                     current.restoredUri.isNotBlank() ||
                     !entryFile(context, id).isFile
@@ -1456,8 +1459,9 @@ object MolaVault {
 
     fun restoreEntry(context: Context, id: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
-        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
-            ?: return false
+        val entries = loadEntriesStrict(context) ?: return false
+        val entry = entries.firstOrNull { it.id == id }
+            ?: return !entryFile(context, id).isFile
         if (entry.kind != "hidden") return false
         return restoreEntryAs(context, id, entry.name)
     }
@@ -1921,8 +1925,9 @@ object MolaVault {
 
     fun deleteEntry(context: Context, id: String): Boolean {
         if (!MolaCodeSession.unlocked) return false
-        val entry = loadEntriesStrict(context)?.firstOrNull { it.id == id }
-            ?: return false
+        val entries = loadEntriesStrict(context) ?: return false
+        val entry = entries.firstOrNull { it.id == id }
+            ?: return !entryFile(context, id).isFile
         if (entry.kind != "trash") return false
         val plainUris = listOfNotNull(
             pendingUrisForIds(context, listOf(id)).firstOrNull(),
