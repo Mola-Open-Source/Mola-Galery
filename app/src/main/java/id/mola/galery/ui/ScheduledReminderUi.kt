@@ -641,7 +641,11 @@ fun ScheduledReminderList(
                             text = "Press and hold a photo or video, then choose Schedule Reminder.",
                             color = AppTheme.secondary,
                             fontSize = 14.sp,
-                            lineHeight = 19.sp
+                            lineHeight = 19.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
                         )
                     }
                 }
